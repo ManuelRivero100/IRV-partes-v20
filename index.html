@@ -770,7 +770,7 @@ html.recuperando #w-login, html.recuperando #splash { display: none !important; 
       </div>
       <input type="hidden" id="origen" value="nave">
     </div>
-    <div id="otroDesdeBox" style="display:none"><div class="field"><label>Partida desde</label><input id="otroPartidaDesde" placeholder="Ej: Hotel en Almer&iacute;a"></div></div>
+    <div id="otroDesdeBox" style="display:none"><div class="field"><label>Partida desde</label><input id="otroPartidaDesde" placeholder="Ej: Hotel en Almer&iacute;a" oninput="_actualizarVueltaTaller()"></div></div>
     <div id="modeNave">
     <div id="lnkToggleDiv" class="field"><label>Tipo</label>
       <div class="tgl" id="lnkTgl">
@@ -1322,7 +1322,7 @@ REGLAS DE MODIFICACIÓN
 */
 
 // Marca de versión — se actualiza en cada entrega. Sirve para que la app detecte sola cuando hay una versión nueva desplegada.
-var APP_BUILD_ID = 'build-2026-11-23f-obras-conductos-medios-elev';
+var APP_BUILD_ID = 'build-2026-12-01a-otro-punto-ida-y-vuelta-de-la-nave';
 
 var $ = function(id){ return document.getElementById(id); };
 
@@ -4342,7 +4342,8 @@ function generarCore(){
     kmT=kOI+kOV; trI=tOI; trO=tOV; heG=lea+tOV; kmG=kOI; trG=tOI;
     var _otroDesde=$('otroPartidaDesde')?$('otroPartidaDesde').value.trim():'';
     var _otroHacia=$('otroLlegadaHacia')?$('otroLlegadaHacia').value.trim():'';
-    if(_otroDesde||_otroHacia) _notaEnlace='Trayectoria: '+(_otroDesde?'partida desde '+_otroDesde:'')+(_otroDesde&&_otroHacia?' · ':'')+(_otroHacia?'llegada hacia '+_otroHacia:'');
+    // Si sale de la nave y vuelve a la nave (todo "Taller"), es un parte normal: no se anota trayectoria.
+    if((_otroDesde||_otroHacia) && !(_otroHaciaEsTaller(_otroDesde) && _otroHaciaEsTaller(_otroHacia))) _notaEnlace='Trayectoria: '+(_otroDesde?'partida desde '+_otroDesde:'')+(_otroDesde&&_otroHacia?' · ':'')+(_otroHacia?'llegada hacia '+_otroHacia:'');
   } else if(curLink==='No'){
     if(!$('km').value||!$('tr').value){ showMsg('msgForm','Indica km y desplazamiento.','error'); return; }
     var kv=+$('km').value; var tv=rQ(+$('tr').value);
@@ -4351,7 +4352,15 @@ function generarCore(){
     // Los 4 campos ya se comprueban arriba en _validarCamposParte(), con mensaje específico
     // y foco en cada uno — aquí ya no hace falta repetir la comprobación.
     var ke=+$('kmE').value,ks=+$('kmS').value,te=rQ(+$('trE').value),ts=+$('trS').value;
-    if(ks>ke){ kmDG=ks-ke; trDG=ts>te?Math.round(ts-te):0; kmT=ke*2; trI=te; trO=te; }
+    // La salida hacia la otra visita se COMPARA con el desplazamiento guardado DESDE LA NAVE a este centro (agenda), no con la entrada: si se sale de
+    // otro lugar (un hotel...) la entrada es corta (p. ej. 3 km) y no es la referencia; con ella casi todo el traslado se pasaba al parte siguiente.
+    // Desde la nave la entrada ES ese desplazamiento guardado, asi que ahi el calculo no cambia. Sin dato en la agenda, se usa la entrada como siempre.
+    var kr=ke, tr0=te;
+    if(curOrigen==='otro'){
+      var _agRef=_agendaNaveDelCentro();
+      if(_agRef && +_agRef.km>0){ kr=+_agRef.km; tr0=rQ(+_agRef.tr); }
+    }
+    if(ks>kr){ kmDG=ks-kr; trDG=ts>tr0?Math.round(ts-tr0):0; kmT=ke+kr; trI=te; trO=tr0; }
     else { kmT=ke+ks; trI=te; trO=rQ(ts); }
     heG=lea+ts; kmG=ke; trG=te;
     var _enlaceDestino=$('enlaceDestino')?$('enlaceDestino').value.trim():'';
@@ -4375,7 +4384,7 @@ function generarCore(){
     // "Otro punto" con enlace: se anota de donde sale (enlace manual) o hacia donde llega (enlace automatico) junto al texto del enlace
     _otroDesde=(curLink==='Si' && $('otroPartidaDesde'))?$('otroPartidaDesde').value.trim():'';
     _otroHacia=(curLink==='Auto' && $('otroLlegadaHacia'))?$('otroLlegadaHacia').value.trim():'';
-    _notaEnlace=[(_otroDesde?'Partida desde '+_otroDesde:''), _notaEnlace, (_otroHacia?'Llegada hacia '+_otroHacia:'')].filter(Boolean).join(' '+String.fromCharCode(183)+' ');
+    _notaEnlace=[((_otroDesde && !_otroHaciaEsTaller(_otroDesde))?'Partida desde '+_otroDesde:''), _notaEnlace, (_otroHacia?'Llegada hacia '+_otroHacia:'')].filter(Boolean).join(' '+String.fromCharCode(183)+' ');
   }
   var kmTBase=kmT;
   var _nCoches=Math.max(1,+$('ncoches').value||1);
@@ -7414,7 +7423,7 @@ function seleccionarRefAgenda(clienteId,centro){
 
 function seleccionarRefNoMerc(idx){
   var r=getH()[idx]; if(!r) return;
-  _rellenarFormulario(_datosCentroDeAgenda({ tienda:r.tienda, dir:r.dir, tel:r.tel, km:r.km, tr:r.tr }, r.clienteId, r.centro));
+  _rellenarFormulario(_datosCentroDeAgenda({ tienda:r.tienda, dir:r.dir, tel:r.tel, km:(r.origen==='otro'?'':r.km), tr:(r.origen==='otro'?'':r.tr) }, r.clienteId, r.centro));
   // Si la orden sigue en ejecución, rellenar el número de pedido
   if((r.estado||'terminado')==='en-ejecucion' && r.pedido){
     if(_pedidoNoMerc!==r.pedido){ _pedidoNoMerc=r.pedido; $('pedidoGenDisplay').textContent=r.pedido; }
@@ -8213,7 +8222,11 @@ function setOrigen(v,btn){
   document.querySelectorAll('#origTgl button').forEach(function(b){ b.classList.remove('active'); });
   if(btn) btn.classList.add('active');
   _aplicarTrayecto();
-  if(v==='otro'){ var _hh=$('otroLlegadaHacia'); if(_hh && !_hh.value.trim() && _editIdx===null) _hh.value='Taller'; _actualizarVueltaTaller(); }
+  if(v==='otro'){
+    var _hh=$('otroLlegadaHacia'); if(_hh && !_hh.value.trim() && _editIdx===null) _hh.value='Taller';
+    var _dd=$('otroPartidaDesde'); if(_dd && !_dd.value.trim() && _editIdx===null) _dd.value='Taller'; // la ida sale igual que la vuelta: de la nave, hasta que se cambie el texto
+    _actualizarVueltaTaller();
+  }
 }
 // ===== "Otro punto" con enlace entre tiendas y regreso al "Taller" =====
 // Con "Otro punto" ya NO desaparece el enlace entre tiendas: se puede elegir Sin enlace / Con enlace, y el enlace automatico (parte anterior del dia
@@ -8237,24 +8250,36 @@ function _aplicarTrayecto(){
   d('otroVueltaBox', otro && L==='No');
   _actualizarVueltaTaller();
 }
+// Km y minutos de este centro DESDE/HACIA LA NAVE, tal como estan guardados en la Agenda (null si la tienda no esta o no tiene dato).
+function _agendaNaveDelCentro(){
+  var centro=($('centro').value||'').trim();
+  var ag=centro?agendaBuscar(curCliente?curCliente.id:'mercadona',centro):null;
+  return (ag && ag.km!=null && ag.km!=='' && ag.tr!=null && ag.tr!=='') ? ag : null;
+}
+// Pone un valor de la nave en un campo y lo bloquea; _taller marca que lo puso la app (al cambiar el texto se vacia y se desbloquea).
+function _fijarDeNave(el, v){
+  if(String(el.value)!==String(v)) el.value=v;
+  el._taller=true; el.readOnly=true; el.style.background='var(--surface2)'; el.style.color='var(--text2)';
+}
 function _actualizarVueltaTaller(){
   var kmV=$('kmOtroVuelta'), trV=$('trOtroVuelta'), kmA=$('kmA'), trA=$('trA'), hacia=$('otroLlegadaHacia');
+  var kmI=$('kmOtroIda'), trI=$('trOtroIda'), desde=$('otroPartidaDesde');
   if(!kmV||!trV||!kmA||!trA||!hacia) return;
   if(window._modoSimulacion) return; // el comparador de calculo (app nueva) recalcula con los datos guardados: no se autorrellena nada
   var soltar=function(el){ if(el._taller){ el.value=''; el._taller=false; el.readOnly=false; el.style.background=''; el.style.color=''; } };
+  var ag=_agendaNaveDelCentro();
+  // IDA ("Sin enlace"): misma regla que la vuelta. Con "Partida desde" = Taller (o Nave) salen los km y minutos de la nave, bloqueados; si se borra o se cambia
+  // ese texto se vacian, se desbloquean y se escribe lo que haga falta. Sin tocar nada es como un parte normal: sale de la nave y vuelve a la nave.
+  if(kmI && trI && desde){
+    if(curOrigen==='otro' && curLink==='No' && _editIdx===null && ag && _otroHaciaEsTaller(desde.value)){ _fijarDeNave(kmI,ag.km); _fijarDeNave(trI,ag.tr); }
+    else { soltar(kmI); soltar(trI); }
+  }
   var aplica=(curOrigen==='otro' && (curLink==='No' || curLink==='Auto') && _editIdx===null);
   if(!aplica){ [kmV,trV,kmA,trA].forEach(soltar); return; }
   var par=(curLink==='Auto')?[kmA,trA]:[kmV,trV], otroPar=(curLink==='Auto')?[kmV,trV]:[kmA,trA];
   soltar(otroPar[0]); soltar(otroPar[1]);
-  var centro=($('centro').value||'').trim();
-  var ag=centro?agendaBuscar(curCliente?curCliente.id:'mercadona',centro):null;
-  var conocida=!!(ag && ag.km!=null && ag.km!=='' && ag.tr!=null && ag.tr!=='');
-  if(_otroHaciaEsTaller(hacia.value) && conocida){
-    [[par[0],ag.km],[par[1],ag.tr]].forEach(function(p){
-      var el=p[0]; if(String(el.value)!==String(p[1])) el.value=p[1];
-      el._taller=true; el.readOnly=true; el.style.background='var(--surface2)'; el.style.color='var(--text2)';
-    });
-  } else { soltar(par[0]); soltar(par[1]); }
+  if(_otroHaciaEsTaller(hacia.value) && ag){ _fijarDeNave(par[0],ag.km); _fijarDeNave(par[1],ag.tr); }
+  else { soltar(par[0]); soltar(par[1]); }
 }
 setInterval(function(){ try{ if(curOrigen==='otro') _actualizarVueltaTaller(); }catch(e){} }, 700);
 
@@ -9338,7 +9363,9 @@ function _autoNumParte0000(pedido, centro){
 // escribió a mano en un parte anterior. Si el centro no está en la Agenda, o le falta algún dato, queda lo que traían los datos.
 function _datosCentroDeAgenda(datos, clienteId, centro){
   var ag=centro?agendaBuscar(clienteId||'mercadona', centro):null;
-  if(ag){ if(ag.tienda) datos.tienda=ag.tienda; if(ag.dir) datos.dir=ag.dir; if(ag.tel) datos.tel=ag.tel; }
+  if(ag){ if(ag.tienda) datos.tienda=ag.tienda; if(ag.dir) datos.dir=ag.dir; if(ag.tel) datos.tel=ag.tel;
+    // Km y desplazamiento: los de la AGENDA (desde la nave). Los del parte anterior no valen: si fue "Otro punto" son los del hotel u otro lugar.
+    if(ag.km!=null && ag.km!=='' && ag.tr!=null && ag.tr!==''){ datos.km=ag.km; datos.tr=ag.tr; } }
   return datos;
 }
 function rellenarDatos(idx, soloOrdenActiva){
@@ -9349,7 +9376,7 @@ function rellenarDatos(idx, soloOrdenActiva){
   mismaOrden.sort(function(a,b){ return (a.fecha||'').localeCompare(b.fecha||''); });
   var ultimo=mismaOrden[mismaOrden.length-1]||r;
   _rellenarFormulario(_datosCentroDeAgenda({
-    centro:r.centro, tienda:r.tienda, dir:r.dir, tel:r.tel, km:r.km, tr:r.tr,
+    centro:r.centro, tienda:r.tienda, dir:r.dir, tel:r.tel, km:(r.origen==='otro'?'':r.km), tr:(r.origen==='otro'?'':r.tr),
     job: soloOrdenActiva?r.job:null,
     catJob: soloOrdenActiva?r.catJob:null,
     descripcion: ultimo.descIncidencia||ultimo.averiaReportada||''
