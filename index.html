@@ -670,7 +670,7 @@ html.recuperando #w-login, html.recuperando #splash { display: none !important; 
     <div class="field" id="asgFieldCentro"><label>N&ordm; centro</label><input id="asgCentro" inputmode="numeric" placeholder="Ej: 2721" oninput="buscarKmAsg(this.value)"></div>
     <div class="field"><label>Tienda <span class="req">*</span></label><input id="asgTienda" placeholder="Mercadona SAN JAVIER 2721" oninput="asgSugerirTienda(this.value)" autocomplete="off"><div class="ac-box" id="acAsgTienda"></div></div>
     <div class="field"><label>Direcci&oacute;n <span class="req">*</span></label><input id="asgDir"></div>
-    <div class="field"><label>Tel&eacute;fono <span class="req">*</span></label><input id="asgTel" type="tel" inputmode="numeric"></div>
+    <div class="field"><label>Tel&eacute;fono (opcional)</label><input id="asgTel" type="tel" inputmode="numeric"></div>
     <div class="field"><label>Km (opcional)</label><input id="asgKm" type="number" inputmode="decimal" placeholder="Ej: 35"></div>
     <div class="field"><label>Desplazamiento min. (opcional)</label><input id="asgTr" type="number" inputmode="numeric" placeholder="Ej: 40"></div>
     <div class="field"><label>Descripci&oacute;n de la aver&iacute;a (opcional)</label><textarea id="asgDescripcion" rows="3" placeholder="Ej: Fricooling descolgado, no funciona&hellip;"></textarea></div>
@@ -760,7 +760,7 @@ html.recuperando #w-login, html.recuperando #splash { display: none !important; 
     </div>
     <div class="field"><label id="labelTienda">Tienda <span class="req">*</span></label><input id="tienda" placeholder="Mercadona SAN JAVIER 2721" oninput="buscarRefNoMerc(this.value)" autocomplete="off"><div class="ac-box" id="acRef"></div></div>
     <div class="field"><label>Direcci&oacute;n <span class="req">*</span></label><input id="dir"></div>
-    <div class="field"><label>Tel&eacute;fono <span class="req">*</span></label><input id="tel" type="tel" inputmode="numeric"></div>
+    <div class="field"><label>Tel&eacute;fono (opcional)</label><input id="tel" type="tel" inputmode="numeric"></div>
   </div>
   <div class="card"><div class="card-title">&#128506;&#65039; Trayectoria</div>
     <div id="origToggleDiv" class="field"><label>Origen</label>
@@ -1322,7 +1322,7 @@ REGLAS DE MODIFICACIÓN
 */
 
 // Marca de versión — se actualiza en cada entrega. Sirve para que la app detecte sola cuando hay una versión nueva desplegada.
-var APP_BUILD_ID = 'build-2026-12-01a-otro-punto-ida-y-vuelta-de-la-nave';
+var APP_BUILD_ID = 'build-2026-12-03a-pedido-tabla-telefono-y-correcciones';
 
 var $ = function(id){ return document.getElementById(id); };
 
@@ -1387,7 +1387,9 @@ function goTo(id){
   _keepForm=false;
   // El Historial se abre siempre con el buscador y la fecha vacíos: antes se quedaba puesto el filtro de la última vez (incluso al cambiar de cliente)
   // y enseñaba resultados que no eran del cliente actual. Solo al entrar; moverse dentro del Historial (abrir una orden, volver) no lo borra.
-  if(id==='w-hist'){ $('busca').value=''; $('buscaF').value=''; refreshCounts(); renderHistTecBtns(); renderSearchResults(); }
+  // Además se parte siempre de las opciones: si no, la lista, la orden o el parte que se dejaron abiertos la vez anterior se quedaban con lo
+  // que se pintó entonces (sin el parte recién guardado, o con el parte antes de editarlo).
+  if(id==='w-hist'){ histShow(['histOpts']); $('busca').value=''; $('buscaF').value=''; refreshCounts(); renderHistTecBtns(); renderSearchResults(); }
   if(id==='w-stats') statsInit();
   if(id==='w-catalogo'){ catMostrarMenu(); }
   if(id==='w-clientes'){
@@ -4236,7 +4238,6 @@ function _validarCamposParte(){
   if(!$('numParte').value.trim()){ _avisoFalta('numParte','Falta: Nº parte.'); return false; }
   if(!$('tienda').value.trim()){ _avisoFalta('tienda','Falta: Tienda.'); return false; }
   if(!$('dir').value.trim()){ _avisoFalta('dir','Falta: Dirección.'); return false; }
-  if(!$('tel').value.trim()){ _avisoFalta('tel','Falta: Teléfono.'); return false; }
   // Los campos de enlace manual solo son obligatorios con "Con enlace" — con "Sin enlace"
   // o enlace automático ni siquiera se muestran.
   if(curLink==='Si'&&!($('kmE')&&$('kmE').value.trim())){ _avisoFalta('kmE','Falta: Km entrada.'); return false; }
@@ -5519,6 +5520,14 @@ function _actualizarIncidenciaPorOrden(pedido,centro,estado,datosParte){
       });
   }).then(function(){ _limpiarIncidenciaPendientePorPedido(pedido,centro); })
     .catch(function(){ _marcarIncidenciaPendientePorPedido(pedido,centro); });
+  // El estado de la orden en este móvil (el que usa el historial) se anota ya, con o sin internet, sea cual sea el estado:
+  // antes solo se anotaba al cerrar, y una orden asignada (guardada como «pendiente») que seguía abierta no salía ni en
+  // «En ejecución» ni en «Finalizados» hasta volver a sincronizar al iniciar sesión.
+  try {
+    var estados = JSON.parse(localStorage.getItem('pm_incidencias_estados')||'{}');
+    estados[(pedido||'')+'||'+(centro||'')] = estado;
+    localStorage.setItem('pm_incidencias_estados', JSON.stringify(estados));
+  } catch(e){ _fallo('_actualizarIncidenciaPorOrden')(e); }
   if(estado==='terminado'){
     _db.collection('partes').where('pedido','==',pedido).where('centro','==',centro).get().then(function(snap){
       return Promise.all(snap.docs.map(function(doc){ return doc.ref.update({estado:'terminado', fechaModificacion:Date.now(), ultimaModificacionRazon:'Cierre de incidencia (sincronizado)'}); }));
@@ -5526,11 +5535,6 @@ function _actualizarIncidenciaPorOrden(pedido,centro,estado,datosParte){
     var h=getH();
     h.forEach(function(r){ if(r.pedido===pedido && r.centro===centro) r.estado='terminado'; });
     setH(h);
-    try {
-      var estados = JSON.parse(localStorage.getItem('pm_incidencias_estados')||'{}');
-      estados[(pedido||'')+'||'+(centro||'')] = 'terminado';
-      localStorage.setItem('pm_incidencias_estados', JSON.stringify(estados));
-    } catch(e){ _fallo('_crearNueva')(e); }
   }
 }
 function renderAsgTecnico() {
@@ -6118,12 +6122,14 @@ function msAcGlobalSel(nom){
   var box=$('msAcGlobalBox');if(box){box.style.display='none';box.innerHTML='';}
   msRenderExtras();
 }
-// Admin en rol de técnico, o un técnico con el permiso individual activado, puede
+// Un admin (con el rol que sea), o un técnico con el permiso individual activado, puede
 // introducir un material que no existe todavía en el catálogo — queda pendiente de
 // clasificar (flotante) hasta que un admin lo asigne a una sección/subsección.
 function _puedeMaterialFlotante(){
   var s = window._sesion;
-  if (!s || s.rol !== 'tecnico') return false;
+  if (!s) return false;
+  if (s.rol === 'admin') return true; // el administrador siempre puede, también al hacer un parte con su rol de admin
+  if (s.rol !== 'tecnico') return false;
   if (s.multiRol) return true; // admin actuando como técnico
   var t = getTecnicos().find(function(x){ return x.nombre.toLowerCase() === s.nombre.toLowerCase(); });
   return !!(t && t.matFlotante);
@@ -7676,6 +7682,11 @@ function leer(){
   // sin número), se prefiere esa sobre la de arriba.
   var dirCompleta=cap(/Informaci[oó]n del centro:[\s\S]*?Direcci[oó]n:\s*([^\n]+(?:\n(?!\s*[A-ZÁÉÍÓÚÑ][a-záéíóúñ° ]*:)[^\n]+)*)/i,t);
   if(dirCompleta) dir = dirCompleta.replace(/\s*\n\s*/g,' ').trim();
+  // Formato en tabla (PDF nuevo de Mercadona): los datos van en una fila separada por tabuladores
+  // (pedido, centro, denominación, dirección, ...) y las palabras "Denominación"/"Dirección" solo
+  // aparecen en la fila de cabeceras de arriba. Si esa fila existe, manda sobre lo leído por etiquetas.
+  var fila=t.match(/(?:^|\t)(\d{6,})\t(\d{3,5})\t([^\t\n]+)\t([^\t\n]*)\t/m);
+  if(fila){ pedido=fila[1]; centro=fila[2]; denom=fila[3]; dir=fila[4].trim(); }
   var jobKeysParte=(curCliente&&curCliente.jobs&&curCliente.jobs.length)?curCliente.jobs:['Climatización','Conductos','Obras'];
   var job=null;
   var clasifParte=cap(/Clasificaci[oó]n[:\s]+([^\n]+)/i,t);
@@ -7735,6 +7746,7 @@ function leer(){
   // usa leerAsg() para este mismo dato), para no arrastrar bloques posteriores como
   // "COMENTARIOS Y OBSERVACIONES" cuando el texto pegado no trae "MATERIALES"/"Partes IRV".
   var averiaTop=cap(/DESCRIPCI[OÓ]N\s*\n?([^\n]+(?:\n(?!\s*[A-ZÁÉÍÓÚÑ ]{4,}[:\n])[^\n]+)*)/,t);
+  if(!averiaTop) averiaTop=cap(/Descripci[oó]n:\s*([^\n]+)/,t); // formato en tabla: "Descripción: ..." en minúsculas
   var causaVal=cap(/Causa:\s*([^\n]+)/i,t);
   // Se completa con Clasificación (ya extraída más arriba para detectar el tipo de trabajo) y
   // Causa, en el mismo orden en que aparecen en el PDF de Mercadona, para que la avería
@@ -8391,6 +8403,14 @@ function verParte(idx){
     '</div>'+matHTML;
 }
 
+// Tras guardar una edición se vuelve al parte ya editado, con la orden repintada con los datos nuevos (antes se iba al menú y
+// el historial enseñaba el parte tal como estaba antes de editar). "Atrás" desde el parte lleva a esa orden.
+function _volverAlParteEditado(r,idx){
+  goTo('w-hist');
+  verOrden(encodeURIComponent(r.pedido)+'||'+encodeURIComponent(r.centro));
+  verParte(idx);
+}
+
 // ===== EDITAR PARTE (V17) =====
 
 function verResumenCentro(){
@@ -8717,6 +8737,7 @@ function _finalizarGuardado(estado){
       return;
     }
     // Editando un parte existente: se sustituye siempre por completo, cambie lo que cambie
+    var _idxEditado=_editIdx;
     h[_editIdx]=r; setH(h);
     // Si cambió fecha/pedido/centro, el ID del documento en Firestore también cambia —
     // borrar el documento viejo primero para no dejar un huérfano duplicado
@@ -8732,7 +8753,7 @@ function _finalizarGuardado(estado){
     _subirParteAFirestore(r,'Parte editado');
     showMsg('msgRes','Parte actualizado.','success');
     $('gbtn').textContent='\u2713 Guardado'; $('gbtn').disabled=true; $('gbtn').style.opacity='.6';
-    setTimeout(function(){ goTo('w-menu'); },1200);
+    setTimeout(function(){ _volverAlParteEditado(r,_idxEditado); },1200);
     return;
   }
   // Verificar si coincide con un parte existente (solo para partes nuevos, no edición)
@@ -10834,6 +10855,11 @@ function leerAsg(){
   var tel=cap(/TEL[EÉ]FONO[^:]*[:\s]+(\+?\d[\d\s\-]{6,})/i,t);
   var dir=cap(/DIRECCI[OÓ]N[:\s]+([\s\S]+?)(?=\s+[A-ZÁÉÍÓÚÑ][a-záéíóúñ° ]+:|\n|$)/i,t);
   if(dir) dir = dir.replace(/\s+Persona\s+de\s*$/i,'').trim();
+  // Formato en tabla (PDF nuevo de Mercadona): los datos van en una fila separada por tabuladores
+  // (pedido, centro, denominación, dirección, ...) y las palabras "Denominación"/"Dirección" solo
+  // aparecen en la fila de cabeceras de arriba. Si esa fila existe, manda sobre lo leído por etiquetas.
+  var fila=t.match(/(?:^|\t)(\d{6,})\t(\d{3,5})\t([^\t\n]+)\t([^\t\n]*)\t/m);
+  if(fila){ pedido=fila[1]; centro=fila[2]; denom=fila[3]; dir=fila[4].trim(); }
   var jobKeys=['Climatización','Conductos','Obras'];
   var job=null;
   var clasif=cap(/Clasificaci[oó]n[:\s]+([^\n]+)/i,t);
@@ -10844,6 +10870,7 @@ function leerAsg(){
     for(var jk=0;jk<jobKeys.length;jk++){ if(t.toLowerCase().indexOf(jobKeys[jk].toLowerCase())>=0){ job=jobKeys[jk]; break; } }
   }
   var desc=cap(/DESCRIPCI[OÓ]N\s*\n?([^\n]+(?:\n(?!\s*[A-ZÁÉÍÓÚÑ ]{4,}[:\n])[^\n]+)*)/,t);
+  if(!desc) desc=cap(/Descripci[oó]n:\s*([^\n]+)/,t); // formato en tabla: "Descripción: ..." en minúsculas
   var n=0;
   if(pedido){ $('asgPedido').value=pedido.trim(); n++; }
   if(centro){ $('asgCentro').value=centro.trim(); n++; buscarKmAsg(centro.trim()); }
@@ -10976,7 +11003,6 @@ function guardarAsignacion() {
   var pedido=$('asgPedido').value.trim();
   if (!tienda) { showMsg('asgMsg','Falta: Tienda.','error'); _irAlCampo('asgTienda'); return; }
   if (!dir) { showMsg('asgMsg','Falta: Dirección.','error'); _irAlCampo('asgDir'); return; }
-  if (!tel) { showMsg('asgMsg','Falta: Teléfono.','error'); _irAlCampo('asgTel'); return; }
   if (!_asgJob) { showMsg('asgMsg','Falta: Tipo de trabajo (toca uno de los botones).','error'); _irAlCampo('asgJobTgl'); return; }
   if (!_asgTec) { showMsg('asgMsg','Falta: Técnico principal (toca uno de los botones).','error'); _irAlCampo('asgTecTgl'); return; }
   if (!$('asgDescripcion').value.trim()) { showMsg('asgMsg','Falta: Descripción de lo que hay que hacer.','error'); _irAlCampo('asgDescripcion'); return; }
