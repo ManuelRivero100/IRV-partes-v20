@@ -1322,7 +1322,7 @@ REGLAS DE MODIFICACIÓN
 */
 
 // Marca de versión — se actualiza en cada entrega. Sirve para que la app detecte sola cuando hay una versión nueva desplegada.
-var APP_BUILD_ID = 'build-2026-12-07a-asignacion-sin-internet';
+var APP_BUILD_ID = 'build-2026-12-08a-sin-internet-completo';
 
 var $ = function(id){ return document.getElementById(id); };
 
@@ -1482,14 +1482,28 @@ function guardarTarea(){
   if(!txt){ showMsg('tarMsg','Falta: Cliente / tienda.'); return; }
   if(!tec){ showMsg('tarMsg','Falta: Técnico encargado (toca uno de los botones).'); return; }
   if(!com){ showMsg('tarMsg','Falta: Comentario.'); return; }
-  var s=_tarSel, ts=Date.now();
+  var s=_tarSel, ts=Date.now(), idNueva=_tarCol().doc().id; // la tarea lleva su id desde el principio: enviarla dos veces no la duplica
   var data=Object.assign({
     clienteId:s?s.clienteId:'', cliente:s?s.cliente:'', centro:s?s.centro:'', tienda:s?s.tienda:txt,
     tecnico:tec, estado:'pendiente', creadoPor:window._sesion.nombre, fechaCreacion:ts,
     comentarios:[{texto:com,por:window._sesion.nombre,ts:ts}], vistaAdmin:adm, vistaTecnico:!adm
   }, _marcaModificacion('Tarea creada'));
-  _tarCol().add(data).then(function(){ _toast('Tarea guardada'); abrirTareas(); actualizarBadgeTareas(); })
-    .catch(function(){ showMsg('tarMsg','Error al guardar. Comprueba tu conexión.'); });
+  // Se apunta ANTES de enviar (cola del segundo plano, más abajo): si el movil se queda sin internet y Android congela o cierra la
+  // app, el service worker la envia cuando vuelva la conexion.
+  if(typeof _colaApuntar==='function'){ _colaApuntar('tareas',{clave:idNueva,op:'crear',id:idNueva,datos:data}); _colaVigilar('tareas',idNueva); }
+  var envio=_tarCol().doc(idNueva).set(data);
+  if(navigator.onLine===false && typeof _colaApuntar==='function'){
+    // Sin conexion: queda guardada en el movil y se envia sola. Se cierra el formulario sin esperar (la confirmacion puede tardar horas).
+    envio.then(function(){ if(typeof _colaConfirmar==='function') _colaConfirmar('tareas',idNueva); }).catch(function(){});
+    _toast('Sin conexión: la tarea queda guardada en el móvil y se enviará sola cuando vuelva el internet.','var(--amber)');
+    $('tarCliente').value=''; $('tarComentario').value=''; $('cardNuevaTarea').style.display='none';
+    return;
+  }
+  envio.then(function(){ if(typeof _colaConfirmar==='function') _colaConfirmar('tareas',idNueva); _toast('Tarea guardada'); abrirTareas(); actualizarBadgeTareas(); })
+    .catch(function(err){
+      if(err && err.code==='permission-denied' && typeof _colaConfirmar==='function') _colaConfirmar('tareas',idNueva); // el servidor la rechaza: no se reintenta
+      showMsg('tarMsg','Error al guardar. Comprueba tu conexión.');
+    });
 }
 // Título como en las asignaciones (el nombre de la tienda); el cliente se antepone solo si el nombre de la tienda no lo incluye.
 function _tarTitulo(d){
@@ -1649,10 +1663,24 @@ function tarEnviar(id,cerrar){
   if(!txt){ showMsg('tarMsg_'+id,cerrar?'Para dar la tarea por realizada escribe un comentario de cierre.':'Escribe el comentario.'); return; }
   var adm=_tarAdmin(), c={texto:txt,por:window._sesion.nombre,ts:Date.now()};
   if(cerrar) c.cierre=true;
-  var u=Object.assign({comentarios:firebase.firestore.FieldValue.arrayUnion(c), vistaAdmin:adm, vistaTecnico:!adm}, _marcaModificacion(cerrar?'Tarea realizada':'Comentario en tarea'));
-  if(cerrar) Object.assign(u,{estado:'realizada',cerradaPor:c.por,fechaCierre:c.ts});
-  _tarCol().doc(id).update(u).then(function(){ _toast(cerrar?'Tarea realizada':'Comentario añadido'); tarRender(); actualizarBadgeTareas(); })
-    .catch(function(){ showMsg('tarMsg_'+id,'No se pudo guardar. Comprueba tu conexión.'); });
+  var campos=Object.assign({vistaAdmin:adm, vistaTecnico:!adm}, _marcaModificacion(cerrar?'Tarea realizada':'Comentario en tarea'));
+  if(cerrar) Object.assign(campos,{estado:'realizada',cerradaPor:c.por,fechaCierre:c.ts});
+  var u=Object.assign({comentarios:firebase.firestore.FieldValue.arrayUnion(c)}, campos);
+  // Cola del segundo plano (más abajo): el comentario se anade solo si no estaba, asi que repetir el envio no lo duplica
+  var clave=id+'_'+c.ts;
+  if(typeof _colaApuntar==='function'){ _colaApuntar('tareas',{clave:clave,op:'comentar',id:id,campos:campos,comentario:c}); _colaVigilar('tareas',clave); }
+  var envio=_tarCol().doc(id).update(u);
+  if(navigator.onLine===false && typeof _colaApuntar==='function'){
+    envio.then(function(){ if(typeof _colaConfirmar==='function') _colaConfirmar('tareas',clave); }).catch(function(){});
+    _toast('Sin conexión: el comentario queda guardado en el móvil y se enviará solo cuando vuelva el internet.','var(--amber)');
+    if(t) t.value='';
+    return;
+  }
+  envio.then(function(){ if(typeof _colaConfirmar==='function') _colaConfirmar('tareas',clave); _toast(cerrar?'Tarea realizada':'Comentario añadido'); tarRender(); actualizarBadgeTareas(); })
+    .catch(function(err){
+      if(err && (err.code==='permission-denied' || err.code==='not-found') && typeof _colaConfirmar==='function') _colaConfirmar('tareas',clave); // rechazado o tarea borrada: no se reintenta
+      showMsg('tarMsg_'+id,'No se pudo guardar. Comprueba tu conexión.');
+    });
 }
 
 // ===== AVISOS DEL TÉCNICO SIN CONEXIÓN =====
@@ -1808,8 +1836,9 @@ function _sincronizarAgendaDesdeFirestore(){
     // La respuesta trae SIEMPRE la colección completa, así que cualquier clave local que ya
     // no esté ahí fue borrada de verdad en Firestore (no una tienda real que falló al leer) —
     // se borra también en local para que un borrado se refleje en todos los dispositivos.
+    // (Salvo las tiendas nuevas que este móvil aún no ha podido enviar: esas siguen en el móvil hasta que lleguen.)
     Object.keys(a).forEach(function(k){
-      if(!clavesReales[k]){ delete a[k]; cambiado=true; }
+      if(!clavesReales[k] && !_outboxHay('agenda',k)){ delete a[k]; cambiado=true; }
     });
     if(cambiado) setAgenda(a);
     // Actualizar el badge también aquí, por si esta sincronización termina después de que
@@ -1823,6 +1852,10 @@ function _sincronizarMaterialesFlotantesDesdeFirestore(){
   _db.collection('materialesFlotantes').get().then(function(snap){
     var lista=[];
     snap.forEach(function(doc){ lista.push(Object.assign({id:doc.id}, doc.data())); });
+    // Los materiales nuevos que este móvil aún no ha podido enviar se conservan hasta que lleguen.
+    _outboxLeer().forEach(function(x){
+      if(x.tipo==='matFlotante' && !lista.some(function(m){ return m.id===x.datos.id; })) lista.push(Object.assign({id:x.datos.id}, x.datos.doc));
+    });
     setMaterialesFlotantes(lista);
     if(typeof catActualizarBadge==='function') catActualizarBadge();
   }).catch(_fallo('_sincronizarMaterialesFlotantesDesdeFirestore'));
@@ -2200,9 +2233,10 @@ function _completarAgendaFaltantes(clienteId, centro, km, tr){
   if(!entry) return; // si no existe la entrada, la crea _subirAgendaEntry por separado
   if(entry.km) return; // ya tiene km — nunca sobreescribir un dato que ya está correcto
   var docId=k.replace(/[\/\s]/g,'-');
-  _db.collection('agenda').doc(docId).update({ km: _agendaValor(km), tr: _agendaValor(tr) }).then(function(){
-    entry.km=_agendaValor(km); entry.tr=_agendaValor(tr); local[k]=entry; setAgenda(local);
-  }).catch(_fallo('_completarAgendaFaltantes'));
+  // Se completa ya en el móvil y se apunta para enviarlo: antes, sin internet, no se completaba en ningún sitio y se perdía.
+  entry.km=_agendaValor(km); entry.tr=_agendaValor(tr); local[k]=entry; setAgenda(local);
+  _outboxApuntar('agendaKm',k,{k:k,docId:docId,km:entry.km,tr:entry.tr});
+  _outboxEnviarTodo();
 }
 function _subirAgendaEntry(clienteId,centro,tienda,dir,tel,km,tr){
   clienteId=clienteId||'mercadona';
@@ -2213,18 +2247,14 @@ function _subirAgendaEntry(clienteId,centro,tienda,dir,tel,km,tr){
   var local=getAgenda();
   if(local[k]) return; // ya la tenemos local, no hace falta ni consultar Firestore
   var docId=k.replace(/[\/\s]/g,'-');
-  var ref=_db.collection('agenda').doc(docId);
-  ref.get().then(function(snap){
-    if(snap.exists) {
-      var a=getAgenda(); a[k]=snap.data(); setAgenda(a); // ya existía en Firestore, la adoptamos local
-      return;
-    }
-    var esAdmin=window._sesion && (window._sesion.rol==='admin'||window._sesion.rol==='creador');
-    var data={clienteId:clienteId,centro:centro,tienda:tienda||'',dir:dir||'',tel:tel||'',km:_agendaValor(km),tr:_agendaValor(tr),creadoPor:(window._sesion&&window._sesion.nombre)||'',fechaCreacion:Date.now(),estado:esAdmin?'aceptada':'pendiente',vistaAdmin:false};
-    ref.set(data).then(function(){
-      var a=getAgenda(); a[k]=data; setAgenda(a);
-    }).catch(_fallo('_subirAgendaEntry'));
-  }).catch(_fallo('_subirAgendaEntry'));
+  var esAdmin=window._sesion && (window._sesion.rol==='admin'||window._sesion.rol==='creador');
+  var data={clienteId:clienteId,centro:centro,tienda:tienda||'',dir:dir||'',tel:tel||'',km:_agendaValor(km),tr:_agendaValor(tr),creadoPor:(window._sesion&&window._sesion.nombre)||'',fechaCreacion:Date.now(),estado:esAdmin?'aceptada':'pendiente',vistaAdmin:false};
+  // Se guarda ya en el móvil (sale en la Agenda aunque no haya internet) y se apunta para enviarlo: antes, sin internet, la consulta previa
+  // al servidor fallaba y la tienda nueva no se guardaba en ningún sitio. Al enviarla se comprueba antes si ya existía en el servidor (en
+  // ese caso se adopta la del servidor, como siempre).
+  local[k]=data; setAgenda(local);
+  _outboxApuntar('agenda',k,{k:k,docId:docId,data:data});
+  _outboxEnviarTodo();
 }
 
 // Km/despl. entre dos tiendas concretas cuando se va de una a otra "Con enlace" — dato
@@ -2263,10 +2293,77 @@ function _subirEnlaceEntry(clienteId,centroA,centroB,tiendaDestino,km,tr){
   var local=getEnlaces();
   if(local[k]) return; // ya la tenemos, no sobreescribir una pareja ya guardada
   var data={clienteId:clienteId,centroA:centroA,centroB:centroB,tiendaDestino:tiendaDestino||'',km:km||'',tr:tr||'',creadoPor:(window._sesion&&window._sesion.nombre)||'',fechaCreacion:Date.now()};
-  _db.collection('enlacesTiendas').doc(k).set(data).then(function(){
-    local[k]=data; setEnlaces(local);
-  }).catch(_fallo('_subirEnlaceEntry'));
+  // Igual que la Agenda: se guarda ya en el móvil y se apunta para enviarlo (antes, sin internet, se perdía).
+  local[k]=data; setEnlaces(local);
+  _outboxApuntar('enlace',k,{k:k,data:data});
+  _outboxEnviarTodo();
 }
+
+// ===== CAMBIOS PENDIENTES DE ENVIAR (agenda, enlaces entre tiendas, solicitud de reabrir, material flotante) =====
+// Lo que el técnico hace sin internet se guarda ya en el móvil y se apunta aquí. Se envía solo en cuanto vuelve la conexión (o al abrir la app)
+// y se quita de esta lista ÚNICAMENTE cuando el servidor lo confirma; si el servidor lo rechaza de forma definitiva, se descarta para no
+// reintentar eternamente. Cada envío escribe siempre sobre el mismo documento (o comprueba antes si ya llegó), así que repetirlo no duplica nada.
+var OUTBOX_KEY = 'pm_outbox';
+function _outboxLeer(){ try { return JSON.parse(localStorage.getItem(OUTBOX_KEY) || '[]'); } catch(e){ return []; } }
+function _outboxGuardar(l){
+  try { localStorage.setItem(OUTBOX_KEY, JSON.stringify(l)); } catch(e){ _fallo('_outboxGuardar')(e); }
+  if(typeof _pintarPendientesEnvio === 'function') _pintarPendientesEnvio();
+}
+function _outboxHay(tipo, clave){ return _outboxLeer().some(function(x){ return x.tipo===tipo && x.clave===clave; }); }
+function _outboxApuntar(tipo, clave, datos){
+  var l = _outboxLeer().filter(function(x){ return !(x.tipo===tipo && x.clave===clave); });
+  l.push({tipo:tipo, clave:clave, datos:datos, ts:Date.now()});
+  _outboxGuardar(l);
+}
+function _outboxQuitar(tipo, clave){ _outboxGuardar(_outboxLeer().filter(function(x){ return !(x.tipo===tipo && x.clave===clave); })); }
+var _outboxEnviando = {};
+function _outboxEnviarTodo(){
+  if(typeof _db === 'undefined' || !_db || !window._sesion) return;
+  // Sin conexión no se envía nada: el envío normal solo se queda esperando en memoria y no se debe dar por bueno algo que el servidor no ha recibido.
+  if(navigator.onLine === false) return;
+  _outboxLeer().forEach(function(it){
+    var id = it.tipo + '|' + it.clave;
+    if(_outboxEnviando[id]) return;
+    var enviar = _OUTBOX_ENVIAR[it.tipo];
+    if(!enviar){ _outboxQuitar(it.tipo, it.clave); return; }
+    _outboxEnviando[id] = true;
+    var p; try { p = enviar(it.datos); } catch(e){ p = Promise.reject(e); }
+    Promise.resolve(p).then(function(){ _outboxQuitar(it.tipo, it.clave); }).catch(function(err){
+      if(err && err.code === 'permission-denied') _outboxQuitar(it.tipo, it.clave); // el servidor lo rechaza: no se reintenta
+      else _fallo('_outboxEnviar ' + id)(err);
+    }).then(function(){ _outboxEnviando[id] = false; });
+  });
+}
+var _OUTBOX_ENVIAR = {
+  // Tienda nueva: si ya existe en el servidor se adopta esa; si no, se crea.
+  agenda: function(d){
+    var ref = _db.collection('agenda').doc(d.docId);
+    return ref.get().then(function(snap){
+      if(snap.exists){ var a=getAgenda(); a[d.k]=snap.data(); setAgenda(a); return; }
+      return ref.set(d.data).then(function(){ var a=getAgenda(); a[d.k]=d.data; setAgenda(a); });
+    });
+  },
+  // km y desplazamiento que faltaban en una tienda de la Agenda
+  agendaKm: function(d){
+    return _db.collection('agenda').doc(d.docId).update({km:d.km, tr:d.tr}).then(function(){
+      var a=getAgenda(); if(a[d.k]){ a[d.k].km=d.km; a[d.k].tr=d.tr; setAgenda(a); }
+    });
+  },
+  // Pareja de tiendas con su km/desplazamiento
+  enlace: function(d){
+    return _db.collection('enlacesTiendas').doc(d.k).set(d.data).then(function(){ var e=getEnlaces(); e[d.k]=d.data; setEnlaces(e); });
+  },
+  // Solicitud del técnico para reabrir una incidencia cerrada
+  reabrir: function(d){
+    return _db.collection('incidencias').where('pedido','==',d.pedido).get().then(function(snap){
+      if(snap.empty) return; // esa incidencia ya no existe en el servidor: no hay a quién pedírselo
+      return snap.docs[0].ref.update(Object.assign({ solicitudReabrir:{tecnico:d.tecnico, fecha:d.fecha}, vistaAdmin:false }, _marcaModificacion('Técnico solicitó reabrir')))
+        .then(function(){ if(typeof _toast === 'function') _toast('Solicitud de reabrir enviada.'); });
+    });
+  },
+  // Material que no estaba en el catálogo (el id lo pone el móvil, así repetir el envío no lo duplica)
+  matFlotante: function(d){ return _db.collection('materialesFlotantes').doc(d.id).set(d.doc); }
+};
 
 // Migración puntual: alimenta la agenda con los sitios que ya existen en el historial (todos los clientes).
 // Ejecutar UNA VEZ desde consola, logueado como admin/creador (solo esa sesión tiene el historial completo local).
@@ -6167,20 +6264,23 @@ function msAcGlobalConfirm(){
   });
 }
 function _crearMaterialFlotante(nombre, grupo, callback){
-  if(typeof _db === 'undefined' || !_db){ if(callback) callback(false); return; }
   var doc = {
     nombre: nombre,
     grupo: grupo,
     fecha: Date.now(),
     creadoPor: (window._sesion && window._sesion.nombre) || ''
   };
-  _db.collection('materialesFlotantes').add(doc).then(function(ref){
-    var lista = getMaterialesFlotantes();
-    lista.push(Object.assign({id:ref.id}, doc));
-    setMaterialesFlotantes(lista);
-    catActualizarBadge();
-    if(callback) callback(true);
-  }).catch(function(){ if(callback) callback(false); });
+  // Se guarda ya en el móvil, con un id que pone el propio móvil, y se apunta para enviarlo: así se puede usar el material sin internet (antes
+  // exigía conexión y, sin ella, no se podía usar) y repetir el envío no lo duplica.
+  var id = 'mf_' + doc.fecha + '_' + Math.random().toString(36).slice(2, 7);
+  var lista = getMaterialesFlotantes();
+  lista.push(Object.assign({id:id}, doc));
+  setMaterialesFlotantes(lista);
+  catActualizarBadge();
+  _outboxApuntar('matFlotante', id, {id:id, doc:doc});
+  _outboxEnviarTodo();
+  if(navigator.onLine === false && typeof _toast === 'function') _toast('Sin conexión: el material queda guardado y se enviará al volver internet.');
+  if(callback) callback(true);
 }
 function msInitSel(mats){
   _MS.sel={};_MS.extras={};_MS.secAbierta=null;
@@ -8132,10 +8232,14 @@ function _confirmarSolicitudReabrir(){
   var miNombre=window._sesion.nombre;
   var _tec=getTecnicos().find(function(t){ return t.nombre.toLowerCase()===miNombre.toLowerCase(); });
   if(_tec) miNombre=_tec.nombre;
-  if(typeof _db === 'undefined' || !_db){
-    _toast('Sin conexión — no se puede enviar la solicitud ahora mismo. Inténtalo cuando tengas internet.', 'var(--red)');
-    return;
+  // Sin conexión (o si el envío no llega) la solicitud se guarda en el móvil y se envía sola al volver internet; antes se descartaba.
+  function guardarParaDespues(){
+    _outboxApuntar('reabrir', pedido, {pedido:pedido, tecnico:miNombre, fecha:Date.now()});
+    _toast('Sin conexión: la solicitud queda guardada y se enviará sola al volver internet.');
+    $('pedido').value='';
+    goTo('w-clientes');
   }
+  if(typeof _db === 'undefined' || !_db || navigator.onLine===false){ guardarParaDespues(); return; }
   _db.collection('incidencias').where('pedido','==',pedido).get().then(function(snap){
     if(snap.empty){
       _toast('No se encontró esa incidencia en el servidor. Actualiza e inténtalo de nuevo.', 'var(--red)');
@@ -8149,12 +8253,8 @@ function _confirmarSolicitudReabrir(){
       _toast('Solicitud enviada. Un administrador debe aprobarla antes de continuar con esta orden.');
       $('pedido').value='';
       goTo('w-clientes');
-    }).catch(function(){
-      _toast('No se pudo enviar la solicitud. Comprueba tu conexión e inténtalo de nuevo.', 'var(--red)');
-    });
-  }).catch(function(){
-    _toast('No se pudo enviar la solicitud. Comprueba tu conexión e inténtalo de nuevo.', 'var(--red)');
-  });
+    }).catch(guardarParaDespues);
+  }).catch(guardarParaDespues);
 }
 
 // ===== AUTOCOMPLETADO =====
@@ -8637,7 +8737,16 @@ function _subirParteAFirestore(parte, razon){
       fechaModificacion: Date.now(),
       ultimaModificacionRazon: razon||'Parte nuevo'
     });
+    delete datos._pendienteSync; // marca solo local: no debe viajar al servidor (volvería a los móviles como "pendiente" para siempre)
+    delete datos._pendienteIncidencia; // ídem: si subiera, al sincronizar volvería a todos los móviles y se reintentaría sin fin
+    // Se marca pendiente ANTES de subir: sin cobertura la subida no falla, se queda esperando, y si la app se cierra antes de que
+    // vuelva la red el parte solo se salva (y se reintenta al volver a entrar) si ya consta como pendiente. Al confirmarse se desmarca.
+    _marcarPendienteSync(parte, true);
+    // Cola de envio para el segundo plano (cola de envío, más abajo): si el movil se queda sin internet y Android congela o cierra la app, el
+    // service worker envia este parte cuando vuelva la conexion.
+    if(typeof _colaApuntar==='function'){ _colaApuntar('partes', {clave:docId, docId:docId, datos:datos}); _colaVigilar('partes', docId); }
     _db.collection('partes').doc(docId).set(datos, {merge:true}).then(function(){
+      if(typeof _colaConfirmar==='function') _colaConfirmar('partes', docId);
       _marcarPendienteSync(parte, false); try{ _revisarSolapeTrasGuardarDisp(parte, razon); }catch(e){ _fallo('_subirParteAFirestore')(e); }
     }).catch(function(){
       _marcarPendienteSync(parte, true);
@@ -8664,6 +8773,8 @@ function _reintentarPartesPendientes(){
 }
 function _reintentarPartesPendientesBase(){
   if(typeof _db === 'undefined' || !_db || !window._sesion) return;
+  if(typeof _colaReenviarTareas==='function') _colaReenviarTareas();
+  if(typeof _outboxEnviarTodo==='function') _outboxEnviarTodo(); // agenda, enlaces, solicitudes de reabrir y materiales nuevos apuntados sin internet
   var h=getH();
   var pendientes=h.filter(function(r){ return r._pendienteSync; });
   pendientes.forEach(function(r){ _subirParteAFirestore(r,'Reintento tras fallo de conexión'); });
@@ -8688,6 +8799,7 @@ function _reintentarPartesPendientesBase(){
 }
 window.addEventListener('online', _reintentarPartesPendientes);
 function _marcarParteBorrarPendiente(docId, razon){
+  if(typeof _colaConfirmar==='function') _colaConfirmar('partes', docId);
   var lista=JSON.parse(localStorage.getItem('pm_partes_borrar_pendiente')||'[]');
   if(!lista.some(function(x){ return (typeof x==='string'?x:x.docId)===docId; })) lista.push({docId:docId, razon:razon||'Borrado pendiente'});
   localStorage.setItem('pm_partes_borrar_pendiente', JSON.stringify(lista));
@@ -8700,6 +8812,7 @@ function _marcarParteBorrarPendiente(docId, razon){
 function _hayPendientesDeEnvio(){
   try {
     if(getH().some(function(r){ return r._pendienteSync || r._pendienteIncidencia; })) return true;
+    if(typeof _outboxLeer==='function' && _outboxLeer().length>0) return true; // agenda, enlaces, reabrir y materiales sin enviar
     return JSON.parse(localStorage.getItem('pm_partes_borrar_pendiente')||'[]').length>0;
   } catch(e){ _fallo('_hayPendientesDeEnvio')(e); return false; }
 }
@@ -8707,9 +8820,12 @@ function _pintarPendientesEnvio(){
   var el=document.getElementById('pendientesEnvio'); if(!el) return;
   var n=0;
   try { n=getH().filter(function(r){ return r._pendienteSync; }).length; } catch(e){ _fallo('_pintarPendientesEnvio')(e); }
-  if(!n){ el.style.display='none'; el.innerHTML=''; return; }
+  var nt=(typeof _colaNumTareas==='function')?_colaNumTareas():0; // tareas (nuevas o con comentario) apuntadas que aun no han llegado
+  var no=(typeof _outboxLeer==='function')?_outboxLeer().length:0; // cambios de agenda, enlaces, reabrir y materiales apuntados sin internet
+  if(!n && !nt && !no){ el.style.display='none'; el.innerHTML=''; return; }
+  var que=[]; if(n) que.push(n===1?'1 parte':n+' partes'); if(nt) que.push(nt===1?'1 tarea':nt+' tareas'); if(no) que.push(no===1?'1 cambio':no+' cambios');
   el.innerHTML='<div class="card" style="border-left:4px solid var(--amber);"><div class="card-title">&#9203; Pendiente de enviar</div>'
-    +'<div style="font-size:.85rem;color:var(--text2);margin-bottom:10px;">'+(n===1?'Tienes 1 parte guardado en este m&oacute;vil que a&uacute;n no ha llegado al servidor.':'Tienes '+n+' partes guardados en este m&oacute;vil que a&uacute;n no han llegado al servidor.')+' Se enviar&aacute;n solos en cuanto haya conexi&oacute;n.</div>'
+    +'<div style="font-size:.85rem;color:var(--text2);margin-bottom:10px;">'+('Tienes '+que.join(' y ')+' guardad'+((nt&&!n&&!no)?'a':'o')+((n+nt+no)===1?'':'s')+' en este m&oacute;vil que a&uacute;n no '+((n+nt+no)===1?'ha llegado':'han llegado')+' al servidor.')+' Se enviar&aacute;n solos en cuanto haya conexi&oacute;n.</div>'
     +'<button class="btn btn-p btn-full" onclick="_enviarPendientesAhora()">&#128228; Enviar ahora</button></div>';
   el.style.display='block';
 }
@@ -10696,6 +10812,12 @@ function _iniciarActualizacionPeriodica(){
     }
   });
 
+  // Al recuperar la conexión el dispositivo (salir del modo avión, volver la cobertura): sincronizar enseguida en vez de esperar
+  // al siguiente ciclo — así se actualizan los datos al volver el internet. Un pequeño margen para que la red se estabilice.
+  window.addEventListener('online', function(){
+    setTimeout(function(){ if (window._sesion && document.visibilityState === 'visible') _sincronizacionPorNovedades(); }, 1500);
+  });
+
   // Arranque inicial: si la app ya está visible al llamar esta función, programa el
   // primer ciclo normal (la sincronización de entrada ya la hizo _aplicarSesion aparte)
   if (document.visibilityState === 'visible') _programarSiguienteSincronizacion();
@@ -12134,6 +12256,171 @@ _iniciarActualizacionPeriodica();
 </div>
 </div>
 <script>
+// ===== COLA DE ENVÍO PARA CUANDO LA APP ESTÁ EN SEGUNDO PLANO O CERRADA =====
+// (Igual que en la app nueva: el service worker de esta app lee la misma base IndexedDB.)
+// Un parte o una tarea guardados sin internet se apuntan en una cola dentro del móvil (IndexedDB, que el service worker también puede leer).
+// Cuando vuelve la conexión, el navegador despierta al service worker (Background Sync) y este envía lo apuntado directamente al servidor,
+// aunque la app esté en segundo plano o cerrada. La app sigue enviando igual que siempre al abrirse o al volver el internet (segunda vía:
+// nada se pierde y nada se envía dos veces con distinto resultado, porque cada envío escribe siempre sobre el mismo documento).
+// Si algo falla aquí, nunca se rompe el guardado normal: todo va envuelto y solo se anota el fallo.
+var _COLA_BD = 'irv-cola';
+var _COLA_TAG = 'irv-enviar';
+var _COLA_ESPERA_MS = 20000; // con internet "de mentira" (wifi sin salida) el envío normal no avisa: a los 20 s sin confirmar se pide el envío de fondo
+var _COLA_TAREAS_KEY = 'pm_tareas_pendientes_envio'; // claves de las tareas apuntadas (copia síncrona para pintar el aviso de "pendiente de enviar")
+
+function _colaAbrir(){
+  return new Promise(function(ok, ko){
+    var r = indexedDB.open(_COLA_BD, 2);
+    r.onupgradeneeded = function(){
+      var d = r.result;
+      if(!d.objectStoreNames.contains('partes')) d.createObjectStore('partes', {keyPath: 'clave'});
+      if(!d.objectStoreNames.contains('tareas')) d.createObjectStore('tareas', {keyPath: 'clave'});
+      if(!d.objectStoreNames.contains('registro')) d.createObjectStore('registro', {keyPath: 'id', autoIncrement: true}); // actividad (la app y el service worker anotan aqui)
+    };
+    r.onsuccess = function(){ ok(r.result); };
+    r.onerror = function(){ ko(r.error); };
+  });
+}
+function _colaOperar(almacen, modo, accion){
+  return _colaAbrir().then(function(db){
+    return new Promise(function(ok, ko){
+      var t = db.transaction(almacen, modo), res;
+      res = accion(t.objectStore(almacen));
+      t.oncomplete = function(){ db.close(); ok(res && 'result' in res ? res.result : undefined); };
+      t.onerror = function(){ db.close(); ko(t.error); };
+      t.onabort = function(){ db.close(); ko(t.error); };
+    });
+  });
+}
+function _colaTodos(almacen){ return _colaOperar(almacen, 'readonly', function(s){ return s.getAll(); }); }
+function _colaPoner(almacen, item){ return _colaOperar(almacen, 'readwrite', function(s){ return s.put(item); }); }
+function _colaQuitar(almacen, clave){ return _colaOperar(almacen, 'readwrite', function(s){ return s.delete(clave); }); }
+
+// Datos de la sesión que necesita el service worker para identificarse ante el servidor cuando la app no está abierta.
+function _colaSesion(){
+  try {
+    var u = window.firebase && firebase.auth && firebase.auth().currentUser;
+    if(!u || !u.refreshToken) return null;
+    var o = firebase.app().options;
+    return {uid: u.uid, refreshToken: u.refreshToken, apiKey: o.apiKey, projectId: o.projectId};
+  } catch(e){ _fallo('_colaSesion')(e); return null; }
+}
+// ----- Registro de actividad (para saber que pasa cuando algo no llega) -----
+// La app y el service worker anotan aqui lo que hacen; se ve tocando la version en la pantalla de entrada. Se guardan solo las ultimas anotaciones.
+function _colaLog(texto){
+  try {
+    return _colaPoner('registro', {ts: Date.now(), origen: 'app', texto: String(texto).slice(0, 300)}).then(function(){
+      return _colaTodos('registro');
+    }).then(function(l){
+      if(l.length > 80) return Promise.all(l.slice(0, l.length - 60).map(function(x){ return _colaQuitar('registro', x.id); }));
+    }).catch(function(){});
+  } catch(e){ return Promise.resolve(); }
+}
+function _colaHora(ms){ var d = new Date(ms); function z(n){ return (n < 10 ? '0' : '') + n; } return z(d.getDate()) + '/' + z(d.getMonth() + 1) + ' ' + z(d.getHours()) + ':' + z(d.getMinutes()) + ':' + z(d.getSeconds()); }
+// Resumen en texto: lo que hay apuntado ahora y las ultimas anotaciones (de la app y del service worker)
+function _colaResumen(){
+  return Promise.all([_colaTodos('partes'), _colaTodos('tareas'), _colaTodos('registro')]).then(function(r){
+    var l = r[2].slice(-14).reverse().map(function(x){ return _colaHora(x.ts) + ' ' + (x.origen === 'sw' ? '[SW] ' : '[app] ') + x.texto; });
+    return 'EN COLA AHORA: ' + r[0].length + ' parte(s), ' + r[1].length + ' tarea(s)\n'
+      + 'Sync de fondo soportado: ' + ((window.SyncManager || (typeof ServiceWorkerRegistration !== 'undefined' && 'sync' in ServiceWorkerRegistration.prototype)) ? 'si' : 'NO') + '  |  En linea: ' + (navigator.onLine === false ? 'no' : 'si') + '\n'
+      + '\nULTIMA ACTIVIDAD:\n' + (l.length ? l.join('\n') : '(nada anotado todavia)')
+      + (typeof window._textoCargas === 'function' ? '\n\n' + window._textoCargas() : ''); // registro de cargas (registro de cargas, más abajo)
+  }).catch(function(e){ return 'No se pudo leer el registro: ' + e; });
+}
+function _colaRegistrarSync(){
+  try {
+    if(!('serviceWorker' in navigator)){ _colaLog('sin service worker: no se puede pedir el envio de fondo'); return; }
+    navigator.serviceWorker.ready.then(function(reg){
+      if(!(reg.sync && reg.sync.register)){ _colaLog('este navegador no tiene sync de fondo (reg.sync): solo se enviara al abrir la app'); return; }
+      return reg.sync.register(_COLA_TAG).then(function(){ _colaLog('envio de fondo pedido (sync registrado)'); });
+    }).catch(function(e){ _colaLog('FALLO al pedir el sync: ' + (e && e.message || e)); _fallo('_colaRegistrarSync')(e); });
+  } catch(e){ _fallo('_colaRegistrarSync')(e); }
+}
+
+// Copia síncrona de las tareas apuntadas, para pintar el aviso en el inicio sin esperar a IndexedDB
+function _colaTareasLista(){
+  try { return JSON.parse(localStorage.getItem(_COLA_TAREAS_KEY) || '[]'); } catch(e){ return []; }
+}
+function _colaTareasGuardarLista(l){
+  try { localStorage.setItem(_COLA_TAREAS_KEY, JSON.stringify(l)); } catch(e){ _fallo('_colaTareasGuardarLista')(e); }
+  if(typeof _pintarPendientesEnvio === 'function') _pintarPendientesEnvio();
+}
+function _colaNumTareas(){ return _colaTareasLista().length; }
+
+// Se llama ANTES de enviar con el método normal. item.clave identifica el envío (el id del documento en los partes).
+function _colaApuntar(almacen, item){
+  try {
+    item.ses = _colaSesion();
+    item.ts = Date.now();
+    if(almacen === 'tareas'){
+      var l = _colaTareasLista(); if(l.indexOf(item.clave) < 0){ l.push(item.clave); _colaTareasGuardarLista(l); }
+    }
+    var queda = _colaPoner(almacen, item);
+    queda.then(function(){ _colaLog('apuntado ' + (almacen === 'partes' ? 'parte ' : 'tarea ') + item.clave + (item.ses ? ' (con sesion)' : ' (SIN SESION: el envio de fondo no podra identificarse)') + ' | en linea: ' + (navigator.onLine === false ? 'no' : 'si')); }, function(){});
+    return queda.catch(_fallo('_colaApuntar ' + almacen));
+  } catch(e){ _fallo('_colaApuntar')(e); return Promise.resolve(); }
+}
+// Se llama cuando el servidor confirma el envío normal: ya no hace falta lo apuntado.
+function _colaConfirmar(almacen, clave){
+  try {
+    if(almacen === 'tareas') _colaTareasGuardarLista(_colaTareasLista().filter(function(k){ return k !== clave; }));
+    return _colaQuitar(almacen, clave).then(function(){ _colaLog('confirmado por el servidor y quitado de la cola: ' + clave); }).catch(_fallo('_colaConfirmar ' + almacen));
+  } catch(e){ _fallo('_colaConfirmar')(e); return Promise.resolve(); }
+}
+// Pide el envío de fondo: ya, si no hay conexión; y si hay, a los 20 s si el servidor no ha confirmado todavía.
+function _colaVigilar(almacen, clave){
+  try {
+    if(navigator.onLine === false){ _colaRegistrarSync(); return; }
+    setTimeout(function(){
+      _colaTodos(almacen).then(function(l){
+        if(l.some(function(x){ return x.clave === clave; })) _colaRegistrarSync();
+      }).catch(_fallo('_colaVigilar ' + almacen));
+    }, _COLA_ESPERA_MS);
+  } catch(e){ _fallo('_colaVigilar')(e); }
+}
+
+// ----- Tareas: segunda vía (con la app abierta) -----
+// Reenvía con el método normal las tareas que siguen apuntadas. Cada una escribe siempre sobre el mismo documento (la tarea nueva lleva su
+// id desde el principio y los comentarios se añaden solo si no estaban), así que repetir un envío no duplica nada.
+function _colaReenviarTareas(){
+  try {
+    if(typeof _db === 'undefined' || !_db || !window._sesion) return;
+    // Sin conexion no se reenvia nada: el envio normal de la app solo se queda esperando en memoria y, si se diera por bueno, se borraria
+    // de la cola algo que el servidor no ha recibido (y si la app se cierra, se perderia).
+    if(navigator.onLine === false) return;
+    _colaTodos('tareas').then(function(lista){
+      _colaTareasGuardarLista(lista.map(function(x){ return x.clave; }));
+      lista.forEach(function(it){
+        var ref = _db.collection('tareasPendientes').doc(it.id), p;
+        // La tarea nueva solo se crea si todavia no existe EN EL SERVIDOR (si ya esta, llego antes; no se pisa lo que otros hayan comentado despues).
+        // Se pregunta al servidor de verdad: sin eso, la propia escritura que la app tiene pendiente en memoria haria creer que ya existe.
+        if(it.op === 'crear') p = ref.get({source: 'server'}).then(function(d){ if(!d.exists) return ref.set(it.datos); });
+        else p = ref.update(Object.assign({}, it.campos, {comentarios: firebase.firestore.FieldValue.arrayUnion(it.comentario)}));
+        p.then(function(){ _colaLog('reenvio por la app: ' + it.clave + ' llego al servidor'); _colaConfirmar('tareas', it.clave); }).catch(function(err){
+          _colaLog('reenvio por la app: ' + it.clave + ' NO llego (' + (err && (err.code || err.message) || err) + ')');
+          // El servidor lo rechaza (o la tarea ya no existe): no se reintenta mas
+          if(err && (err.code === 'permission-denied' || (err.code === 'not-found' && it.op === 'comentar'))) _colaConfirmar('tareas', it.clave);
+        });
+      });
+    }).catch(_fallo('_colaReenviarTareas'));
+  } catch(e){ _fallo('_colaReenviarTareas')(e); }
+}
+
+// El service worker avisa cuando ha enviado algo: se completa lo que la app hace además de guardar (estado de la orden, contador, agenda) y
+// se repinta el aviso de pendientes.
+if('serviceWorker' in navigator){
+  navigator.serviceWorker.addEventListener('message', function(ev){
+    if(!ev.data || ev.data.tipo !== 'irv-cola-enviada') return;
+    try {
+      _colaLog('el service worker avisa: ha enviado ' + ev.data.n + ' cosa(s)');
+      _colaTodos('tareas').then(function(l){ _colaTareasGuardarLista(l.map(function(x){ return x.clave; })); }).catch(_fallo('cola mensaje tareas'));
+      if(typeof _reintentarPartesPendientes === 'function') _reintentarPartesPendientes();
+    } catch(e){ _fallo('cola mensaje')(e); }
+  });
+}
+
+</script>
+<script>
 (function(){
   var K = 'pm_cargas', V = 'pm_vivo';
   var s; try { s = window.localStorage; s.getItem(K); } catch(e){ return; }
@@ -12171,11 +12458,13 @@ _iniciarActualizacionPeriodica();
 window.addEventListener('load', function(){
   try {
     var v = document.getElementById('verApp');
-    if(v){ v.style.cursor = 'pointer'; v.addEventListener('click', function(){ alert(window._textoCargas ? window._textoCargas() : 'sin registro'); }); }
+    // Con la cola de envío, el registro incluye también lo apuntado, los envíos de fondo y sus resultados (_colaResumen añade las cargas).
+    function mostrar(){ if(typeof _colaResumen === 'function') _colaResumen().then(function(t){ alert(t); }); else alert(window._textoCargas ? window._textoCargas() : 'sin registro'); }
+    if(v){ v.style.cursor = 'pointer'; v.addEventListener('click', mostrar); }
     var h = document.getElementById('hdr-sub'), toques = [];
     if(h) h.addEventListener('click', function(){
       var a = Date.now(); toques = toques.filter(function(t){ return a - t < 1500; }); toques.push(a);
-      if(toques.length >= 3){ toques = []; alert(window._textoCargas ? window._textoCargas() : 'sin registro'); }
+      if(toques.length >= 3){ toques = []; mostrar(); }
     });
   } catch(e){}
 });
