@@ -1322,7 +1322,7 @@ REGLAS DE MODIFICACIÓN
 */
 
 // Marca de versión — se actualiza en cada entrega. Sirve para que la app detecte sola cuando hay una versión nueva desplegada.
-var APP_BUILD_ID = 'build-2026-12-03a-pedido-tabla-telefono-y-correcciones';
+var APP_BUILD_ID = 'build-2026-12-07a-asignacion-sin-internet';
 
 var $ = function(id){ return document.getElementById(id); };
 
@@ -1697,8 +1697,15 @@ function _asgTecHtml(inc, rech, tar){
   });
   return html + _tarAvisosTecnicoHtml({ forEach:function(f){ tar.forEach(function(d){ f({ id:d.id, data:function(){ return d; } }); }); } });
 }
+// Una asignación ya ejecutada en este móvil, cuyo aviso a la incidencia aún no ha confirmado el servidor (su parte lleva la marca
+// _pendienteIncidencia), no debe seguir saliendo como «sin ejecutar»; al confirmarse el aviso la marca se quita y manda el servidor.
+function _asgYaEjecutadaAqui(d){
+  try { return getH().some(function(r){ return r._pendienteIncidencia && r.pedido===d.pedido && r.centro===d.centro; }); }
+  catch(e){ _fallo('_asgYaEjecutadaAqui')(e); return false; }
+}
 function _asgTecRender(miNombre, sec, el){
   function pintar(inc, rech, tar, copia){
+    inc = inc.filter(function(d){ return !_asgYaEjecutadaAqui(d); });
     var html = _asgTecHtml(inc, rech, tar);
     if (!html) { sec.style.display = 'none'; el.innerHTML = ''; return; }
     el.innerHTML = (copia ? _asgTecAvisoSinConexion(miNombre) : '') + html; sec.style.display = 'block';
@@ -5478,6 +5485,10 @@ function reabrirIncidenciaActual(){
 }
 function _actualizarIncidenciaPorOrden(pedido,centro,estado,datosParte){
   if(typeof _db === 'undefined' || !_db || !pedido) return;
+  // El parte se marca «incidencia pendiente» ANTES de avisar a la incidencia, y la marca solo se quita cuando el servidor lo confirma
+  // (_limpiarIncidenciaPendientePorPedido, más abajo): igual que _pendienteSync con el parte. Antes solo se marcaba si el aviso daba error, y
+  // sin internet puede quedarse esperando sin dar error: si la app se cierra antes de que vuelva la red, el aviso se perdía sin dejar rastro.
+  _marcarIncidenciaPendientePorPedido(pedido,centro);
   var _clienteIdInc = (datosParte && datosParte.clienteId) || 'mercadona';
   var _refInc = _db.collection('incidencias').doc(incidenciaId(centro,pedido));
   var _razonMod = estado==='terminado' ? 'Parte generado (cerrada)' : 'Parte generado (sigue abierta)';
@@ -10087,7 +10098,7 @@ function _limpiarDatosLocalesCompartidos(){
   // conserva — nunca se pierde trabajo real por una limpieza de sincronización
   try {
     var h = JSON.parse(localStorage.getItem('pm_v4')||'[]');
-    var pendientes = h.filter(function(r){ return r._pendienteSync; });
+    var pendientes = h.filter(function(r){ return r._pendienteSync || r._pendienteIncidencia; }); // también los que aún deben avisar a su incidencia
     localStorage.setItem('pm_v4', JSON.stringify(pendientes));
   } catch(e) { /* si algo falla leyendo, no tocar pm_v4 por seguridad */ }
   localStorage.removeItem('pm_registro_global');
@@ -10801,7 +10812,9 @@ function _sincronizarPartesDesdeFirestoreBase(soloTecnico, callback) {
       if (idx >= 0) {
         // Siempre actualizar el estado desde Firestore (puede cambiar al reabrir sin actualizar fechaModificacion)
         if (d.estado && d.estado !== h[idx].estado) { h[idx].estado = d.estado; }
-        if ((d.fechaModificacion||0) > (h[idx]._fm||0)) { d._fm = d.fechaModificacion; h[idx] = d; }
+        // Al sustituir el parte local por el del servidor se conserva la marca de «incidencia pendiente»: es solo del móvil y, sin ella, el aviso
+        // a la incidencia que aún no ha confirmado el servidor se olvidaba y nunca se reintentaba.
+        if ((d.fechaModificacion||0) > (h[idx]._fm||0)) { d._fm = d.fechaModificacion; if (h[idx]._pendienteIncidencia) d._pendienteIncidencia = true; h[idx] = d; }
       } else {
         d._fm = d.fechaModificacion;
         h.push(d); nuevos++;
