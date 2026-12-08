@@ -1322,7 +1322,7 @@ REGLAS DE MODIFICACIÓN
 */
 
 // Marca de versión — se actualiza en cada entrega. Sirve para que la app detecte sola cuando hay una versión nueva desplegada.
-var APP_BUILD_ID = 'build-2026-12-08a-sin-internet-completo';
+var APP_BUILD_ID = 'build-2026-12-08b-abierta-por-orden';
 
 var $ = function(id){ return document.getElementById(id); };
 
@@ -3703,7 +3703,7 @@ function statsRenderTecnicos(datos){
         var h=getH();
         var partesHTML=ps.map(function(p,pi){
           var realIdx=-1;
-          for(var k=0;k<h.length;k++){if(h[k].fecha===p.fecha&&h[k].pedido===p.pedido&&h[k].centro===p.centro){realIdx=k;break;}}
+          for(var k=0;k<h.length;k++){if(_mismoParte(h[k],p)){realIdx=k;break;}}
           var fP=p.fecha?p.fecha.split('-').reverse().join('/'):'--';
           return '<div class="tec-parte-row" onclick="'+(realIdx>=0?'verParte('+realIdx+')':'')+'">'+
             '<span class="tec-parte-label">Parte '+(pi+1)+(p.numParte?' ('+p.numParte+')':'')+'</span>'+
@@ -4376,7 +4376,7 @@ function generarCore(){
     var _pedidoCheck=($('pedido').value||'').trim();
     if(_pedidoCheck){
       var _regCheck=_registroGlobal(_pedidoCheck, curCliente?curCliente.id:'mercadona');
-      if(_regCheck && !_clienteSinAsignacion(curCliente?curCliente.id:'mercadona') && _regCheck.tecnicoPrincipal && _regCheck.tecnicoPrincipal.toLowerCase()!==window._sesion.nombre.toLowerCase()){
+      if(_regCheck && !_ordenAbiertaATodos(_pedidoCheck, curCliente?curCliente.id:'mercadona') && _regCheck.tecnicoPrincipal && _regCheck.tecnicoPrincipal.toLowerCase()!==window._sesion.nombre.toLowerCase()){
         _mostrarBloqueoIncidenciaDeOtro();
         return;
       }
@@ -4775,6 +4775,21 @@ function generarCore(){
       });
     })()
   };
+  // Clave propia del parte (docKey): en un cliente sin asignación, un parte NUEVO lleva el técnico principal en su id, para que otro técnico el mismo día
+  // en la misma obra no lo pise. Al editar se conserva la que ya tenía (los partes de siempre no tienen y siguen con su id). Si este mismo técnico ya tiene
+  // un parte ese día en esa orden se reutiliza su clave, de modo que sigue saliendo el aviso «ya existe, ¿reemplazar?».
+  (function(){
+    var rt=window.recTmp;
+    var _ie=(_editIdx!==null&&_editIdx!==undefined)?_editIdx:window._editIdxBackup;
+    var _orig=(_ie!==null&&_ie!==undefined)?getH()[_ie]:null;
+    if(_orig){ if(_orig.docKey) rt.docKey=_orig.docKey; return; }
+    if(!_ordenAbiertaATodos(rt.pedido, rt.clienteId||'mercadona')) return;
+    var _t0=String((rt.tecnicos&&rt.tecnicos[0])||'').toLowerCase();
+    if(!_t0) return;
+    var _ex=getH().find(function(x){ return x.fecha===rt.fecha && x.pedido===rt.pedido && x.centro===rt.centro && x.tecnicos && x.tecnicos[0] && String(x.tecnicos[0]).toLowerCase()===_t0; });
+    if(_ex){ if(_ex.docKey) rt.docKey=_ex.docKey; }
+    else { var _k=_docKeyDeTecnico(rt.tecnicos[0]); if(_k) rt.docKey=_k; }
+  })();
   window.recTmp.entrada=_capturarEntradaFormulario(esNocturno, same);
   _guardarBorradorParte();
   document.querySelectorAll('.win').forEach(function(win){ win.classList.remove('active'); });
@@ -4826,7 +4841,7 @@ function _guardarBorradorParte(){
   if(typeof _db==='undefined' || !_db || !window.recTmp) return;
   var r=window.recTmp;
   if(!r.pedido || !r.fecha || !r.centro) return;
-  var docId=((r.clienteId||'mercadona')+'_'+r.fecha+'_'+r.centro+'_'+r.pedido).replace(/[\/\s]/g,'-');
+  var docId=_docIdParte(r);
   var datos=Object.assign({}, r, {
     obs: ($('obs')&&$('obs').value.trim())||'',
     tecnicoGenerador: (window._sesion&&window._sesion.nombre)||'',
@@ -4840,7 +4855,7 @@ function _guardarBorradorParte(){
 function _borrarBorradorParte(r){
   if(typeof _borrarFormularioGuardado==='function') _borrarFormularioGuardado(); // parte guardado de verdad: ya no hace falta la foto del formulario
   if(typeof _db==='undefined' || !_db || !r || !r.pedido) return;
-  var docId=((r.clienteId||'mercadona')+'_'+r.fecha+'_'+r.centro+'_'+r.pedido).replace(/[\/\s]/g,'-');
+  var docId=_docIdParte(r);
   _db.collection('partesSinGuardar').doc(docId).delete().catch(_fallo('_borrarBorradorParte'));
 }
 
@@ -5467,7 +5482,7 @@ function _siguienteBloqueCertificado(pedido, centro, clienteId){
 }
 function _marcarCertificadoEnFirestore(r, bloque, fechaCert){
   if(typeof _db==='undefined'||!_db) return;
-  var docId=((r.clienteId||'mercadona')+'_'+r.fecha+'_'+r.centro+'_'+r.pedido).replace(/[\/\s]/g,'-');
+  var docId=_docIdParte(r);
   _db.collection('partes').doc(docId).set({
     bloqueCertificado: bloque, fechaCertificado: fechaCert, fechaModificacion: Date.now(),
     ultimaModificacionRazon: 'Certificado (bloque '+bloque+')'
@@ -5850,7 +5865,7 @@ function _confirmarTerminarGuardado(estado){
   r.creadoPor=d.tecnicoGenerador||'';
   delete r.tecnicoGenerador;
   var h=getH();
-  var _idxDup=h.findIndex(function(x){ return x.fecha===r.fecha&&x.pedido===r.pedido&&x.centro===r.centro; });
+  var _idxDup=h.findIndex(function(x){ return _mismoParte(x,r); });
   if(_idxDup>=0){ h[_idxDup]=r; } else { h.push(r); }
   setH(h);
   _subirParteAFirestore(r, 'Terminado de guardar por '+((window._sesion&&window._sesion.nombre)||'admin')+' — generado por '+(d.tecnicoGenerador||'?'));
@@ -5881,7 +5896,7 @@ function verAsgAdminAviso(id, clienteId) {
       + (d.verificarDatos?'<div class="rrow info-row" style="color:var(--amber);font-weight:600;"><span class="rc">&#9888;&#65039; Aviso</span><span class="rl">Datos por lectura autom&aacute;tica — verificar y validar</span><span class="rv"></span></div>':'')
       + (refs.length?'<div class="rrow info-row"><span class="rc">Datos</span><span class="rl">'+refs.join(' · ')+'</span><span class="rv"></span></div>':'')
       + '<div class="rrow info-row"><span class="rc">Trabajo</span><span class="rl">'+(d.job||'')+'</span><span class="rv"></span></div>'
-      + '<div class="rrow info-row"><span class="rc">T&eacute;cnico</span><span class="rl">'+(d.tecnicoPrincipal||'')+'</span><span class="rv"></span></div>'
+      + '<div class="rrow info-row"><span class="rc">T&eacute;cnico</span><span class="rl">'+(_incidenciaAbiertaATodos(d)?'Abierta a todos los t&eacute;cnicos':(d.tecnicoPrincipal||''))+'</span><span class="rv"></span></div>'
       + (d.dir?'<div class="rrow info-row"><span class="rc">Direcci&oacute;n</span><span class="rl">'+d.dir+'</span><span class="rv"></span></div>':'')
       + (d.tel?'<div class="rrow info-row"><span class="rc">Tel&eacute;fono</span><span class="rl">'+d.tel+'</span><span class="rv"></span></div>':'')
       + (d.km?'<div class="rrow info-row"><span class="rc">Km</span><span class="rl">'+d.km+'</span><span class="rv"></span></div>':'')
@@ -5889,6 +5904,7 @@ function verAsgAdminAviso(id, clienteId) {
       + (d.descripcion?'<div class="rrow obs-row"><span class="rc">Descripci&oacute;n</span><span class="rl">'+d.descripcion.replace(/\n/g,'<br>')+'</span><span class="rv"></span></div>':'')
       + '</div>'
       + '<button class="btn btn-p btn-full" style="margin-top:12px;" onclick="verAsgAdminReasignar(\''+clienteId+'\',\''+id+'\')">&#128260; Ver / reasignar</button>'
+      + ((_incidenciaAbiertaATodos(d) || _clienteEsMercadona(d.clienteId||clienteId))?'':'<button class="btn btn-s btn-full" style="margin-top:8px;" onclick="abrirIncidenciaATodos(\''+id+'\', function(){ goTo(\'w-clientes\'); })">&#127760; Abrir a todos</button>')
       + '<button class="btn btn-s btn-full" style="margin-top:8px;" onclick="goTo(\'w-clientes\')">&#8592; Volver</button>';
     $('consultaAsgBody').innerHTML = html;
     goTo('w-consultaAsg');
@@ -6380,19 +6396,17 @@ function renderClientes(){
       }
     }
   });
-  // Clientes sin asignación: cuentan todas sus órdenes activas, porque cualquier técnico principal puede continuarlas
+  // Órdenes abiertas a todos: cuentan como activas para cualquier técnico principal, porque cualquiera puede continuarlas
   if(_esTec){
-    var _sinAsigIds={};
-    lista.forEach(function(c){ if(c.conAsignacion===false) _sinAsigIds[c.id]=true; });
     var _regG={};
     try { _regG=JSON.parse(localStorage.getItem('pm_registro_global')||'{}'); } catch(e) { console.warn('IRV: no se pudo leer pm_registro_global', e); }
     Object.keys(_regG).forEach(function(kg){
       var g=_regG[kg];
-      if(!_sinAsigIds[g.clienteId]) return;
+      if(!_ordenAbiertaATodos(g.pedido, g.clienteId)) return;
       var k=g.clienteId+'||'+g.pedido+'||'+(g.centro||'');
       if(!ordenes[k]) ordenes[k]={cid:g.clienteId,estado:g.estado,fecha:'',esPrincipal:true};
+      else ordenes[k].esPrincipal=true;
     });
-    Object.values(ordenes).forEach(function(o){ if(_sinAsigIds[o.cid]) o.esPrincipal=true; });
   }
   Object.values(ordenes).forEach(function(o){
     if(!stats[o.cid]) return;
@@ -6495,7 +6509,14 @@ var _ayuConf={};
 var DISP_DIAS_HABITUAL=30, DISP_MIN_PARTES=3, DISP_PCT_HABITUAL=0.30;
 function _hmDisp(s){ var m=String(s==null?'':s).match(/^(\d{1,2}):(\d{2})/); return m ? (+m[1])*60+(+m[2]) : null; }
 function _ivDisp(p){ var a=_hmDisp(p.arr), b=p.lea?_hmDisp(p.lea):((typeof p.fin==='number')?p.fin:null); if(a===null||b===null) return null; if(b<=a) b+=1440; return [a,b]; }
-function _docIdDisp(p){ return ((p.clienteId||'mercadona')+'_'+p.fecha+'_'+p.centro+'_'+p.pedido).replace(/[\/\s]/g,'-'); }
+// Id del documento del parte en Firestore. Los partes de siempre: cliente_fecha_centro_pedido. Los partes NUEVOS de un cliente sin asignación llevan además
+// «docKey» (el técnico principal) para que dos técnicos que trabajan el mismo día en la misma obra no se pisen el parte. Un parte que ya existe conserva su clave.
+function _docIdParte(p){ return ((p.clienteId||'mercadona')+'_'+p.fecha+'_'+p.centro+'_'+p.pedido+(p.docKey?'_'+p.docKey:'')).replace(/[\/\s]/g,'-'); }
+// ¿Son el mismo parte? Misma fecha, centro y pedido, y misma clave propia (los partes de siempre no tienen).
+function _mismoParte(a,b){ return !!(a && b) && a.fecha===b.fecha && a.pedido===b.pedido && a.centro===b.centro && (a.docKey||'')===(b.docKey||''); }
+// Clave propia de un parte nuevo: el técnico principal, sin acentos ni símbolos.
+function _docKeyDeTecnico(nombre){ return String(nombre||'').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g,'').replace(/[^a-z0-9]+/g,'_').replace(/^_+|_+$/g,''); }
+function _docIdDisp(p){ return _docIdParte(p); }
 function _igualDisp(a,b){ return String(a||'').trim().toLowerCase()===String(b||'').trim().toLowerCase(); }
 // Selectores con el estilo de la app: todo <select> nativo del movil se oculta y se sustituye por un boton + lista propia (su .value, onchange y opciones siguen funcionando igual).
 var _selAppActual=null;
@@ -7148,7 +7169,6 @@ function getTD(fecha){
 
 function mostrarDlgInicioOrden(){
   var clienteId=curCliente?curCliente.id:'mercadona';
-  var sinAsig=_clienteSinAsignacion(clienteId);
   var h=getH();
   var esTecnico=window._sesion && window._sesion.rol==='tecnico';
   var miNombre=esTecnico?window._sesion.nombre.toLowerCase():null;
@@ -7159,7 +7179,7 @@ function mostrarDlgInicioOrden(){
     if((r.clienteId||'mercadona')!==clienteId) continue;
     var estadoReal=_getEstadoIncidencia(r.pedido, r.centro) || r.estado || 'terminado';
     if(estadoReal!=='en-ejecucion') continue;
-    if(esTecnico && !sinAsig){
+    if(esTecnico && !_ordenAbiertaATodos(r.pedido, r.clienteId||'mercadona')){
       var reg=_registroGlobal(r.pedido, r.clienteId||'mercadona');
       var esMio = reg ? (reg.tecnicoPrincipal && reg.tecnicoPrincipal.toLowerCase()===miNombre)
                        : (r.tecnicos && r.tecnicos[0] && r.tecnicos[0].toLowerCase()===miNombre);
@@ -7177,7 +7197,7 @@ function mostrarDlgInicioOrden(){
       Object.keys(regGlobal).forEach(function(key){
         var g=regGlobal[key];
         var pedido=g.pedido; if(!pedido) return;
-        if(!sinAsig && (!g.tecnicoPrincipal || g.tecnicoPrincipal.toLowerCase()!==miNombre)) return;
+        if(!_ordenAbiertaATodos(pedido, g.clienteId) && (!g.tecnicoPrincipal || g.tecnicoPrincipal.toLowerCase()!==miNombre)) return;
         if(g.estado!=='en-ejecucion') return;
         if((g.clienteId||'mercadona')!==clienteId) return;
         var k=pedido+'||'+g.centro;
@@ -7281,8 +7301,10 @@ function verOrden(enc){
   var partesTodas=h.map(function(r,i){ return {r:r,idx:i}; }).filter(function(x){
     return x.r.pedido===pedido && x.r.centro===centro;
   }).sort(function(a,b){ return (a.r.fecha||'').localeCompare(b.r.fecha||''); });
+  // En un cliente sin asignación el técnico ve los partes donde figura en cualquier posición; en uno con asignación, los suyos como principal.
+  var _ordenAbierta=esTecnico && _ordenAbiertaATodos(pedido, (partesTodas[0] && partesTodas[0].r.clienteId)||'mercadona');
   var partes=esTecnico
-    ?partesTodas.filter(function(x){ return x.r.tecnicos && x.r.tecnicos[0] && x.r.tecnicos[0].toLowerCase()===miNombre; })
+    ?partesTodas.filter(function(x){ return _ordenAbierta ? _tecnicoEnParte(x.r,miNombre) : (x.r.tecnicos && x.r.tecnicos[0] && x.r.tecnicos[0].toLowerCase()===miNombre); })
     :partesTodas;
   if(!partes.length) return;
   // Se recuerda desde qué pantalla se abrió la orden para que "volver" regrese a ella (antes siempre abría la lista de En ejecución/Finalizados, que
@@ -7406,7 +7428,7 @@ function verOrden(enc){
   var _sinCertOrden=partesTodas.filter(function(p){ return !p.r.bloqueCertificado; }).length;
   var _mostrarCertBtn=_esAdminOCreador() && lastEstado==='en-ejecucion' && _sinCertOrden>=4;
   // En un cliente sin asignación solo el administrador cierra y reabre
-  var _soloAdmin=_clienteSinAsignacion(g.clienteId||'mercadona') && !_esAdminOCreador();
+  var _soloAdmin=_ordenAbiertaATodos(pedido, g.clienteId||'mercadona') && !_esAdminOCreador();
 
   var ordenTitle=g.actObras?g.actObras+' &middot; '+g.job:'Orden '+pedido+' &middot; '+g.job;
 
@@ -7640,7 +7662,7 @@ function buscarPorOrden(val){
   var esTecnico=window._sesion && window._sesion.rol==='tecnico';
   var esTecnicoPuro=esTecnico && !window._sesion.multiRol;
   var miNombre=esTecnico?window._sesion.nombre.toLowerCase():null;
-  var sinAsig=_clienteSinAsignacion(curCliente?curCliente.id:'mercadona');
+  var sinAsig=_ordenAbiertaATodos(val.trim(), curCliente?curCliente.id:'mercadona');
   // Bloqueo por registro global (funciona offline): solo en coincidencia EXACTA y solo para técnico
   if(esTecnico){
     var reg=_registroGlobal(val.trim(), curCliente && curCliente.id);
@@ -8066,10 +8088,37 @@ function _clienteSinAsignacion(id){
   var c=getClientes().find(function(x){ return x.id===id; });
   return !!(c && c.conAsignacion===false);
 }
+// Orden abierta a todos (la decide el administrador, orden por orden): cualquier técnico que llena parte puede continuarla y solo el administrador
+// la cierra o reabre. Si la orden no tiene decisión propia (abiertaATodos sin definir) vale lo que diga la ficha del cliente («sin asignación»);
+// si el administrador la dejó expresamente de un técnico (abiertaATodos:false) manda la orden. Se lee del registro global (funciona sin conexión).
+function _ordenAbiertaATodos(pedido, clienteId){
+  var r=_registroGlobal(pedido, clienteId||'mercadona');
+  if(r && r.abiertaATodos===true) return true;
+  if(r && r.abiertaATodos===false) return false;
+  return _clienteSinAsignacion(clienteId||'mercadona');
+}
+// Lo mismo, sobre el documento de la incidencia tal cual está en Firestore (para las pantallas del administrador).
+function _incidenciaAbiertaATodos(d){
+  if(!d) return false;
+  if(d.abiertaATodos===true) return true;
+  if(d.abiertaATodos===false) return false;
+  return _clienteSinAsignacion(d.clienteId||'mercadona');
+}
+function _clienteEsMercadona(clienteId) {
+  var id = clienteId || 'mercadona';
+  if (id === 'mercadona') return true;
+  var c = getClientes().filter(function(x){ return x.id === id; })[0];
+  return !!(c && c.tipo === 'mercadona');
+}
+// ¿Aparece este técnico (en cualquier posición) en el parte? En una orden abierta a todos cada técnico ve todos los partes en los que figura,
+// no solo aquellos donde es el primero de la lista (así la orden y el Historial cuentan lo mismo).
+function _tecnicoEnParte(r, nomL){
+  return !!(r && r.tecnicos && r.tecnicos.some(function(t){ return String(t||'').toLowerCase()===nomL; }));
+}
 function mostrarDialogoEstado(){
   if(!window.recTmp){ showMsg('msgRes','Genera el parte primero.','warn'); return; }
   // En un cliente sin asignación no se pregunta: la orden sigue abierta y solo el administrador la cierra o reabre.
-  if(_clienteSinAsignacion(window.recTmp.clienteId||'mercadona')){
+  if(_ordenAbiertaATodos(window.recTmp.pedido, window.recTmp.clienteId||'mercadona')){
     guardarConEstado(_getEstadoIncidencia(window.recTmp.pedido, window.recTmp.centro) || 'en-ejecucion');
     return;
   }
@@ -8555,7 +8604,6 @@ function renderHistTecBtns(){
   var rol = window._sesion && window._sesion.rol;
   var h = getHVisible();
   var cliId = curCliente && curCliente.id;
-  var sinAsig = _clienteSinAsignacion(cliId);
   var badgeStyle='position:absolute;top:-6px;right:-8px;background:var(--green);color:#06210f;font-size:.6rem;font-weight:800;min-width:15px;height:15px;border-radius:8px;display:flex;align-items:center;justify-content:center;padding:0 3px;border:2px solid var(--surface);';
 
   if(rol === 'tecnico'){
@@ -8565,8 +8613,12 @@ function renderHistTecBtns(){
     h.forEach(function(r){
       if((r.clienteId||'mercadona') !== cliId) return;
       var reg=_registroGlobal(r.pedido, r.clienteId||'mercadona');
-      var tecReal = (reg && !sinAsig) ? reg.tecnicoPrincipal : (r.tecnicos && r.tecnicos[0]);
-      if(!(tecReal && tecReal.toLowerCase() === miNombre)) return;
+      if(_ordenAbiertaATodos(r.pedido, r.clienteId||'mercadona')){
+        if(!_tecnicoEnParte(r, miNombre)) return;
+      } else {
+        var tecReal = reg ? reg.tecnicoPrincipal : (r.tecnicos && r.tecnicos[0]);
+        if(!(tecReal && tecReal.toLowerCase() === miNombre)) return;
+      }
       var estadoReal = reg ? reg.estado : (r.estado||'terminado');
       var k = (r.clienteId||'mercadona')+'||'+r.pedido+'||'+(r.centro||'');
       total[k] = true;
@@ -8587,7 +8639,7 @@ function renderHistTecBtns(){
     h.forEach(function(r){
       if((r.clienteId||'mercadona') !== cliId) return;
       var reg=_registroGlobal(r.pedido, r.clienteId||'mercadona');
-      var t = (reg && !sinAsig) ? reg.tecnicoPrincipal : (r.tecnicos && r.tecnicos[0]);
+      var t = (reg && !_ordenAbiertaATodos(r.pedido, r.clienteId||'mercadona')) ? reg.tecnicoPrincipal : (r.tecnicos && r.tecnicos[0]);
       if(!t) return;
       var estadoReal = reg ? reg.estado : (r.estado||'terminado');
       var k = (r.clienteId||'mercadona')+'||'+r.pedido+'||'+(r.centro||'');
@@ -8626,13 +8678,14 @@ function verSecTecnico(nomTecnico){
   $('centrosView').style.display='none'; $('incidenciasView').style.display='none';
   var h = getHVisible();
   var cliId = curCliente && curCliente.id;
-  var sinAsig = _clienteSinAsignacion(cliId);
   var ords = getOrdenes().filter(function(g){ return (g.partes[0] && (g.partes[0].r.clienteId||'mercadona')) === cliId; });
   // Filtrar incidencias donde este técnico es/fue el principal real
   var nomL = nomTecnico.toLowerCase();
   ords = ords.filter(function(g){
     var reg=_registroGlobal(g.pedido, g.partes[0] && (g.partes[0].r.clienteId||'mercadona'));
-    if(reg && !sinAsig) return reg.tecnicoPrincipal && reg.tecnicoPrincipal.toLowerCase()===nomL;
+    var _abiertaO=_ordenAbiertaATodos(g.pedido, g.partes[0] && (g.partes[0].r.clienteId||'mercadona'));
+    if(reg && !_abiertaO) return reg.tecnicoPrincipal && reg.tecnicoPrincipal.toLowerCase()===nomL;
+    if(_abiertaO) return g.partes.some(function(p){ return _tecnicoEnParte(p.r, nomL); });
     return g.partes.some(function(p){ return p.r.tecnicos && p.r.tecnicos[0] && p.r.tecnicos[0].toLowerCase()===nomL; });
   });
   var hdr = $('secHdr');
@@ -8703,7 +8756,7 @@ function volverSecFin(){histShow(['histOpts']);refreshCounts();}
 
 function _marcarPendienteSync(parte, pendiente){
   var h=getH();
-  var idx=h.findIndex(function(x){ return x.fecha===parte.fecha && x.pedido===parte.pedido && x.centro===parte.centro; });
+  var idx=h.findIndex(function(x){ return _mismoParte(x,parte); });
   if(idx<0) return;
   if(pendiente) h[idx]._pendienteSync=true; else delete h[idx]._pendienteSync;
   setH(h);
@@ -8725,8 +8778,7 @@ function _limpiarIncidenciaPendientePorPedido(pedido, centro){
 function _subirParteAFirestore(parte, razon){
   try{
     if(typeof _db === 'undefined' || !_db || !window._sesion) { _marcarPendienteSync(parte, true); return; }
-    var docId = (parte.clienteId||'mercadona')+'_'+parte.fecha+'_'+parte.centro+'_'+parte.pedido;
-    docId = docId.replace(/[\/\s]/g,'-');
+    var docId = _docIdParte(parte);
     var datos = Object.assign({}, parte, {
       tecnicoPrincipal: (parte.tecnicos&&parte.tecnicos[0])||window._sesion.nombre,
       // Respeta un creadoPor ya presente en el propio parte (caso "Terminar de guardar" desde
@@ -8869,8 +8921,8 @@ function _finalizarGuardado(estado){
     // Si cambió fecha/pedido/centro, el ID del documento en Firestore también cambia —
     // borrar el documento viejo primero para no dejar un huérfano duplicado
     if(orig && typeof _db !== 'undefined' && _db && window._sesion){
-      var docIdViejo=((orig.clienteId||'mercadona')+'_'+orig.fecha+'_'+orig.centro+'_'+orig.pedido).replace(/[\/\s]/g,'-');
-      var docIdNuevo=((r.clienteId||'mercadona')+'_'+r.fecha+'_'+r.centro+'_'+r.pedido).replace(/[\/\s]/g,'-');
+      var docIdViejo=_docIdParte(orig);
+      var docIdNuevo=_docIdParte(r);
       if(docIdViejo!==docIdNuevo){
         _moverAPapelera('partes', docIdViejo, 'Reemplazado al editar (cambio de identidad)').catch(function(){ _marcarParteBorrarPendiente(docIdViejo, 'Reemplazado al editar (cambio de identidad)'); });
       }
@@ -8884,7 +8936,7 @@ function _finalizarGuardado(estado){
     return;
   }
   // Verificar si coincide con un parte existente (solo para partes nuevos, no edición)
-  var _idxDup=h.findIndex(function(x){ return x.fecha===r.fecha&&x.pedido===r.pedido&&x.centro===r.centro; });
+  var _idxDup=h.findIndex(function(x){ return _mismoParte(x,r); });
   if(_idxDup>=0){
     _confirmarApp('Ya existe un parte con la misma fecha, centro y orden.\n¿Reemplazar el parte existente?\n(Cancela para descartar el nuevo)', function(){
       h[_idxDup]=r; setH(h);
@@ -9256,7 +9308,7 @@ function _purgarDePapelera(idPapelera){
 function borrarParteOk(i){
   var h=getH(); var r=h[i]; if(!r){ return; }
   if(typeof _db !== 'undefined' && _db){
-    var docId=((r.clienteId||'mercadona')+'_'+r.fecha+'_'+r.centro+'_'+r.pedido).replace(/[\/\s]/g,'-');
+    var docId=_docIdParte(r);
     _moverAPapelera('partes', docId, 'Borrado manual').catch(function(){ _marcarParteBorrarPendiente(docId, 'Borrado manual'); });
   }
   h.splice(i,1); setH(h); volverSec(); verSec(_secActual);
@@ -10857,6 +10909,8 @@ function _sincronizarRegistroGlobal(callback){
       reg[key] = {
         pedido: d.pedido,
         tecnicoPrincipal: d.tecnicoPrincipal||'',
+        // true / false si el administrador lo decidió para esta orden; null si no hay decisión (entonces vale la ficha del cliente)
+        abiertaATodos: d.abiertaATodos===true ? true : (d.abiertaATodos===false ? false : null),
         estado: d.estado||'pendiente',
         centro: d.centro||'',
         tienda: d.tienda||'',
@@ -10930,7 +10984,7 @@ function _sincronizarPartesDesdeFirestoreBase(soloTecnico, callback) {
     var nuevos = 0;
     snap.forEach(function(doc){
       var d = doc.data();
-      var idx = h.findIndex(function(x){ return x.fecha===d.fecha && x.pedido===d.pedido && x.centro===d.centro; });
+      var idx = h.findIndex(function(x){ return _mismoParte(x,d); });
       if (idx >= 0) {
         // Siempre actualizar el estado desde Firestore (puede cambiar al reabrir sin actualizar fechaModificacion)
         if (d.estado && d.estado !== h[idx].estado) { h[idx].estado = d.estado; }
@@ -11253,6 +11307,7 @@ function _asgLimpiarFormulario(){
 }
 
 var _asgIncidenciasPorTec = {};
+var _ASG_GRUPO_TODOS = 'Abiertas a todos';
 function renderAsgLista() {
   var el = $('asgLista'); if (!el || !curCliente) return;
   el.innerHTML = '<div style="color:var(--text2);font-size:.82rem;">Cargando...</div>';
@@ -11262,13 +11317,15 @@ function renderAsgLista() {
     _asgIncidenciasPorTec = {};
     snap.forEach(function(doc){
       var d = Object.assign({id: doc.id}, doc.data());
-      var nom = d.tecnicoPrincipal || '(sin asignar)';
+      var nom = _incidenciaAbiertaATodos(d) ? _ASG_GRUPO_TODOS : (d.tecnicoPrincipal || '(sin asignar)');
       if(!_asgIncidenciasPorTec[nom]) _asgIncidenciasPorTec[nom]=[];
       _asgIncidenciasPorTec[nom].push(d);
     });
     // Asegurar que aparezcan también los técnicos sin ninguna incidencia
     tecs.forEach(function(t){ if(!_asgIncidenciasPorTec[t.nombre]) _asgIncidenciasPorTec[t.nombre]=[]; });
     var nombres = Object.keys(_asgIncidenciasPorTec).sort(function(a,b){
+      if(a===_ASG_GRUPO_TODOS) return -1;
+      if(b===_ASG_GRUPO_TODOS) return 1;
       return (_asgIncidenciasPorTec[b].length) - (_asgIncidenciasPorTec[a].length);
     });
     if(!nombres.length){ el.innerHTML='<div style="color:var(--text2);font-size:.82rem;">Sin técnicos en el catálogo.</div>'; return; }
@@ -11278,7 +11335,7 @@ function renderAsgLista() {
       var key=nom.replace(/[^a-z0-9]/gi,'_');
       html += '<div class="card" style="margin-bottom:8px;padding:0;overflow:hidden;">'
         + '<button class="btn btn-s btn-full" style="justify-content:space-between;border-radius:0;" onclick="toggleCard(\'asgTecGrupo_'+key+'\',this)">'
-        + '<span>&#128119; '+nom+'</span>'
+        + '<span>'+(nom===_ASG_GRUPO_TODOS?'&#127760; ':'&#128119; ')+nom+'</span>'
         + '<span style="background:'+(cant>0?'var(--green)':'var(--border2)')+';color:#fff;font-size:.75rem;font-weight:700;padding:2px 9px;border-radius:20px;min-width:22px;text-align:center;">'+cant+'</span>'
         + '</button>'
         + '<div id="asgTecGrupo_'+key+'" style="display:none;padding:10px;">'
@@ -11296,6 +11353,7 @@ function _renderAsgTecGrupoBody(nom){
   });
   if(!lista.length) return '<div style="color:var(--text2);font-size:.82rem;">Sin incidencias asignadas.</div>';
   var tecs = getTecnicos().filter(function(t){ return t.activo !== false && t.pin && t.pin.length===4; });
+  var esGrupoTodos = (nom===_ASG_GRUPO_TODOS);
   var html='';
   lista.forEach(function(d){
     var estLabel = {pendiente:'⏳ Pendiente', 'en-ejecucion':'🔧 En ejecución', terminado:'✅ Terminado'}[d.estado]||d.estado;
@@ -11307,18 +11365,70 @@ function _renderAsgTecGrupoBody(nom){
     html += '<div style="margin-top:8px;"><label style="font-size:.75rem;color:var(--text2);font-weight:700;">Reasignar a:</label>'
       +'<select onchange="reasignarIncidencia(\''+d.id+'\',this.value)" style="width:100%;margin-top:4px;padding:6px;border-radius:var(--r-sm);border:1.5px solid var(--border);background:var(--surface2);color:var(--text);font-family:inherit;">'
       +'<option value="">-- mantener --</option>'
-      +tecs.filter(function(t){ return t.nombre !== d.tecnicoPrincipal; }).map(function(t){return '<option value="'+t.nombre.replace(/"/g,'')+'">'+t.nombre+'</option>';}).join('')
+      +tecs.filter(function(t){ return esGrupoTodos || t.nombre !== d.tecnicoPrincipal; }).map(function(t){return '<option value="'+t.nombre.replace(/"/g,'')+'">'+t.nombre+'</option>';}).join('')
       +'</select></div>'
-      +'<button class="btn btn-d btn-sm" style="margin-top:8px;" onclick="eliminarIncidencia(\''+d.id+'\')">&#128465; Eliminar</button>';
+      +(esGrupoTodos
+        ? '<button class="btn btn-p btn-sm" style="margin-top:8px;" onclick="cerrarIncidenciaPorId(\''+d.id+'\')">&#9989; Cerrar</button>'
+        : (_clienteEsMercadona(d.clienteId||(curCliente&&curCliente.id)) ? '' : '<button class="btn btn-s btn-sm" style="margin-top:8px;" onclick="abrirIncidenciaATodos(\''+d.id+'\')">&#127760; Abrir a todos</button>'))
+      +'<button class="btn btn-d btn-sm" style="margin-top:8px;margin-left:6px;" onclick="eliminarIncidencia(\''+d.id+'\')">&#128465; Eliminar</button>';
     html += '</div>';
   });
   return html;
 }
 
+// Reasignar a un técnico concreto también la saca de "Abiertas a todos".
 function reasignarIncidencia(id, nuevoTec) {
   if (!nuevoTec) return;
-  _db.collection('incidencias').doc(id).update(Object.assign({ tecnicoPrincipal: nuevoTec, vista:false }, _marcaModificacion('Reasignada a otro técnico'))).then(function(){
+  _db.collection('incidencias').doc(id).update(Object.assign({ tecnicoPrincipal: nuevoTec, abiertaATodos: false, vista:false }, _marcaModificacion('Reasignada a otro técnico'))).then(function(){
+    _sincronizarRegistroGlobal();
     renderAsgLista();
+  });
+}
+
+// Abre una orden a todos los técnicos que llenan parte: cualquiera puede continuarla y solo el administrador la cierra o reabre.
+function abrirIncidenciaATodos(id, despues) {
+  _confirmarApp('¿Abrir esta orden a todos los técnicos? Cualquiera que llene parte podrá continuarla, y solo el administrador la cerrará o reabrirá.', function(){
+    _db.collection('incidencias').doc(id).update(Object.assign({ abiertaATodos: true, vistaAdmin: true }, _marcaModificacion('Abierta a todos los técnicos'))).then(function(){
+      _sincronizarRegistroGlobal();
+      _toast('Orden abierta a todos los técnicos.');
+      if (despues) despues(); else renderAsgLista();
+    }).catch(function(e){
+      _fallo('abrirIncidenciaATodos')(e);
+      _toast('No se pudo abrir la orden. Inténtalo de nuevo.', _AVISO_ROJO);
+    });
+  });
+}
+
+// Cierra una orden desde Asignar: la incidencia y todos sus partes pasan a terminado, igual que al cerrarla desde su resumen.
+function cerrarIncidenciaPorId(id, despues) {
+  _confirmarApp('¿Cerrar esta orden? La incidencia y todos sus partes pasan a terminados.', function(){
+    _db.collection('incidencias').doc(id).get().then(function(doc){
+      if (!doc.exists) return;
+      var d = doc.data();
+      return doc.ref.update(Object.assign({ estado: 'terminado' }, _marcaModificacion('Cierre directo'))).then(function(){
+        return _db.collection('partes').where('pedido','==',d.pedido).where('centro','==',d.centro).get();
+      }).then(function(snap){
+        return Promise.all(snap.docs.filter(function(p){ return (p.data().clienteId||'mercadona')===(d.clienteId||'mercadona'); }).map(function(p){
+          return p.ref.update({ estado: 'terminado', fechaModificacion: Date.now(), ultimaModificacionRazon: 'Cierre de incidencia (sincronizado)' });
+        }));
+      }).then(function(){
+        var h = getH();
+        h.forEach(function(r){ if (r.pedido===d.pedido && r.centro===d.centro && (r.clienteId||'mercadona')===(d.clienteId||'mercadona')) r.estado='terminado'; });
+        setH(h);
+        try {
+          var estados = JSON.parse(localStorage.getItem('pm_incidencias_estados')||'{}');
+          estados[(d.pedido||'')+'||'+(d.centro||'')] = 'terminado';
+          localStorage.setItem('pm_incidencias_estados', JSON.stringify(estados));
+        } catch(e) { _fallo('cerrarIncidenciaPorId estados')(e); }
+        _sincronizarRegistroGlobal();
+        refreshCounts();
+        _toast('Orden cerrada.');
+        if (despues) despues(); else renderAsgLista();
+      });
+    }).catch(function(e){
+      _fallo('cerrarIncidenciaPorId')(e);
+      _toast('No se pudo cerrar la orden. Inténtalo de nuevo.', _AVISO_ROJO);
+    });
   });
 }
 
@@ -11355,7 +11465,7 @@ function _renombrarDatosParteDisp(d, viejo, nuevo){
   }
   return o;
 }
-function _idParteConPedidoDisp(p, pedido){ return ((p.clienteId||'mercadona')+'_'+p.fecha+'_'+p.centro+'_'+pedido).replace(/[\/\s]/g,'-'); }
+function _idParteConPedidoDisp(p, pedido){ return _docIdParte(Object.assign({}, p, {pedido:pedido})); }
 // ¿Es el parte h[idx] el primero de su orden? Primero = fecha más antigua; si coinciden, hora de llegada, nº de parte y posición.
 function _esPrimerParteDeOrdenDisp(idx, h){
   var r=h[idx]; if(!r) return false;
@@ -12172,7 +12282,7 @@ function _restaurarAhora(meta){
       var operaciones=[];
       var idsPartesRestaurar={};
       partesRestaurar.forEach(function(p){
-        var id=((p.clienteId||'mercadona')+'_'+p.fecha+'_'+p.centro+'_'+p.pedido).replace(/[\/\s]/g,'-');
+        var id=_docIdParte(p);
         idsPartesRestaurar[id]=true;
         var pDatos=Object.assign({}, p, {ultimaModificacionRazon:'Restaurado desde copia de seguridad'});
         operaciones.push({tipo:'set', ref:_db.collection('partes').doc(id), data:pDatos});
