@@ -509,7 +509,7 @@ html.recuperando #w-login, html.recuperando #splash { display: none !important; 
       <div style="font-size:1rem;font-weight:700;color:var(--text);margin-bottom:8px;">Sin conexión</div>
       <div style="font-size:.85rem;color:var(--text2);margin-bottom:20px;" id="loginSinConexionMsg">Sin conexión a internet. Para trabajar como administrador necesitas conexión. Puedes continuar como técnico.</div>
       <button class="btn btn-p btn-full" id="loginSinConexionBtn" onclick="_loginSinConexionContinuar()" style="margin-bottom:10px;">&#128295; Continuar como tecnico</button>
-      <button class="btn btn-s btn-full" onclick="document.getElementById('loginSinConexion').style.display='none';document.getElementById('loginForm').style.display='block';">&#10005; Cancelar</button>
+      <button class="btn btn-s btn-full" onclick="_intentoAcceso++;document.getElementById('loginSinConexion').style.display='none';document.getElementById('loginForm').style.display='block';">&#10005; Cancelar</button>
     </div>
   </div>
 </div>
@@ -1322,7 +1322,7 @@ REGLAS DE MODIFICACIÓN
 */
 
 // Marca de versión — se actualiza en cada entrega. Sirve para que la app detecte sola cuando hay una versión nueva desplegada.
-var APP_BUILD_ID = 'build-2026-12-08b-abierta-por-orden';
+var APP_BUILD_ID = 'build-2026-12-22a-sin-internet';
 
 var $ = function(id){ return document.getElementById(id); };
 
@@ -1743,6 +1743,9 @@ function _asgTecRender(miNombre, sec, el){
     if (c) pintar(c.inc || [], c.rech || [], c.tar || [], true); else sec.style.display = 'none';
   }
   if (navigator.onLine === false) { desdeCopia(); return; }
+  // La copia del móvil se pinta al momento (con aviso si ya se sabe que no hay internet); la respuesta del servidor la actualiza
+  if (window._irvSinRed) desdeCopia();
+  else if (!el.innerHTML) { var previa = _asgCacheLeer(miNombre); if (previa) pintar(previa.inc || [], previa.rech || [], previa.tar || [], false); }
   _conTimeout(Promise.all([
     _db.collection('incidencias').where('tecnicoPrincipal','==',miNombre).where('estado','in',['pendiente','en-ejecucion']).get(),
     _db.collection('incidencias').where('solicitudReabrir.tecnico','==',miNombre).get(),
@@ -5567,7 +5570,7 @@ function cerrarIncidenciaActual(){
       } catch(e){ _fallo('cerrarIncidenciaActual')(e); }
       refreshCounts();
       verOrden(encodeURIComponent(o.pedido)+'||'+encodeURIComponent(o.centro));
-    }).catch(function(){ verOrden(encodeURIComponent(o.pedido)+'||'+encodeURIComponent(o.centro)); });
+    }).catch(function(){ _toast('Sin conexión: la orden no se ha cerrado. Inténtalo con internet.', 'var(--red)'); verOrden(encodeURIComponent(o.pedido)+'||'+encodeURIComponent(o.centro)); });
 }
 function reabrirIncidenciaActual(){
   var o=window._ordenActual;if(!o)return;
@@ -5593,7 +5596,7 @@ function reabrirIncidenciaActual(){
       } catch(e){ _fallo('reabrirIncidenciaActual')(e); }
       refreshCounts();
       verOrden(encodeURIComponent(o.pedido)+'||'+encodeURIComponent(o.centro));
-    }).catch(function(){ verOrden(encodeURIComponent(o.pedido)+'||'+encodeURIComponent(o.centro)); });
+    }).catch(function(){ _toast('Sin conexión: la orden no se ha reabierto. Inténtalo con internet.', 'var(--red)'); verOrden(encodeURIComponent(o.pedido)+'||'+encodeURIComponent(o.centro)); });
 }
 function _actualizarIncidenciaPorOrden(pedido,centro,estado,datosParte){
   if(typeof _db === 'undefined' || !_db || !pedido) return;
@@ -9992,6 +9995,23 @@ try {
   });
 } catch(e) { /* App ya inicializada */ }
 var _db = firebase.firestore();
+// Sin internet, Firestore NO da error al pedir una lista: la contesta de su memoria, casi siempre VACÍA. La app la tomaba como verdadera y la
+// guardaba encima de lo que tenía (asignaciones, agenda, materiales, registro de órdenes). Una lista que no viene del servidor es un fallo de
+// conexión: cada sitio que pide listas ya sabe qué hacer cuando falla (conservar lo guardado y reintentar).
+(function(){
+  var proto = firebase.firestore.Query && firebase.firestore.Query.prototype;
+  if (!proto || !proto.get || proto._irvSoloServidor) return;
+  var pedir = proto.get;
+  proto.get = function(opciones){
+    return pedir.call(this, opciones).then(function(snap){
+      if (snap && snap.metadata && snap.metadata.fromCache) {
+        var e = new Error('Sin respuesta del servidor'); e.code = 'unavailable'; throw e;
+      }
+      return snap;
+    });
+  };
+  proto._irvSoloServidor = true;
+})();
 // Login anónimo — las reglas de Firestore exigen autenticación (request.auth != null).
 // _authReady se resuelve cuando la sesión anónima está lista; _verificarConexionFirestore
 // espera a esto antes de consultar, así queda cubierto sin tocar cada uso de _db por separado.
@@ -10230,11 +10250,12 @@ function _guardarBaseNovedades(cb){
 // Intenta leer config/general de Firestore con timeout de 8 segundos
 // (incluye la autenticación anónima, que puede tardar más en conexiones móviles lentas)
 // callback(true) = hay conexión real, callback(false) = sin conexión
-function _verificarConexionFirestore(callback) {
+function _verificarConexionFirestore(callback, esperaMs) {
   var respondido = false;
+  if (navigator.onLine === false) { callback(false); return; }
   var timer = setTimeout(function() {
     if (!respondido) { respondido = true; callback(false); }
-  }, 8000);
+  }, esperaMs || 3000);
   _authReady.then(function() {
     try {
       _db.collection('config').doc('general').get().then(function() {
@@ -10294,14 +10315,16 @@ function _crearNotificacionTecnico(nombre, tipo){
 // dependen del rol final (clientes, técnicos, catálogo, agenda, registro global) — así
 // ese tiempo se aprovecha mientras el usuario ve la presentación o elige su rol.
 var _loginSplashListo = false;
-function _iniciarPresentacionLogin(nombre){
+// sinConexion: se entra con lo que hay en el móvil. No se borra nada (no habría de dónde volver a bajarlo, y sin el catálogo ni siquiera
+// se podría volver a entrar) ni se da el día por verificado: la limpieza diaria se hace en la siguiente entrada con internet.
+function _iniciarPresentacionLogin(nombre, sinConexion){
   var nombreKey = (nombre||'').toLowerCase();
   var usuarioActual = localStorage.getItem(DISPOSITIVO_USUARIO_KEY);
   var esUsuarioDistinto = !!(usuarioActual && nombreKey && usuarioActual !== nombreKey);
   var hoy = new Date().toISOString().slice(0,10);
   var ultimaVerificacion = localStorage.getItem(ULTIMA_VERIFICACION_KEY);
   var esPrimerLoginDelDia = ultimaVerificacion !== hoy;
-  if (esUsuarioDistinto || esPrimerLoginDelDia) {
+  if (!sinConexion && (esUsuarioDistinto || esPrimerLoginDelDia)) {
     // Usuario distinto, o primer inicio de sesión del día: limpiar antes de sincronizar
     // de fresco, para garantizar que la copia local sea un reflejo exacto de Firestore
     // (Firestore siempre prevalece) antes de permitir que este dispositivo actualice nada
@@ -10319,7 +10342,7 @@ function _iniciarPresentacionLogin(nombre){
     if (_msgSyncOff) _msgSyncOff.style.display = 'none';
   }
   if (nombreKey) localStorage.setItem(DISPOSITIVO_USUARIO_KEY, nombreKey);
-  localStorage.setItem(ULTIMA_VERIFICACION_KEY, hoy);
+  if (!sinConexion) localStorage.setItem(ULTIMA_VERIFICACION_KEY, hoy);
   _loginSplashListo = false;
   iniciarSplash(function(){ _loginSplashListo = true; });
   _sincronizarAlEntrar();
@@ -10340,7 +10363,9 @@ function _loginSinConexionContinuar() {
   // intentar ninguna sincronización de red (que no tiene sentido y solo haría esperar)
   _loginSplashListo = false;
   iniciarSplash(function(){ _loginSplashListo = true; });
-  _entrarConRol(_loginPendienteNombre, 'tecnico');
+  _entrarConRol(_loginPendienteNombre, 'tecnico', true); // sigue teniendo dos roles: el botón Admin vuelve al reconectar
+  // Sin conexión no se puede cambiar a admin: el botón se oculta y reaparece solo cuando la vigilancia confirma que hay internet
+  setTimeout(function(){ var b = document.getElementById('btnCambiarRol'); if (b) b.style.display = 'none'; }, 50);
 }
 
 // Diálogo de confirmación con el estilo propio de la app, en vez del confirm() nativo
@@ -10421,6 +10446,75 @@ function _loginNombreEditado(ev){
 }
 if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', _prepararNombreLogin); else _prepararNombreLogin();
 
+// ----- Entrada sin esperar al servidor -----
+var ESPERA_ACCESO_MS = 2000;
+var _intentoAcceso = 0; // cada toque en "Entrar" o en "Cancelar" anula las respuestas del intento anterior
+
+// La ficha del usuario, solo si la contesta el servidor (una respuesta de la memoria sin conexión no vale)
+function _leerUsuarioDelServidor(docId) {
+  return _authReady.then(function() { return _db.collection('usuario').doc(docId).get(); }).then(function(snap) {
+    if (snap.metadata && snap.metadata.fromCache) throw new Error('Sin respuesta del servidor');
+    return snap;
+  });
+}
+
+// Lo que se hace cuando el servidor contesta a tiempo (igual que siempre)
+function _entrarSegunServidor(snap, nombre, nombreLocal, msgEl) {
+  if (snap.exists) {
+    var uData = snap.data();
+    if (uData.activo === false) {
+      msgEl.textContent = 'Acceso desactivado.';
+      _limpiarDatosLocalesCompartidos();
+      _crearNotificacionTecnico(nombre, 'intento_desactivado');
+      return;
+    }
+    var roles = (uData.roles || ['tecnico']).filter(function(r){ return r !== 'creador'; });
+    if (roles.length === 0) roles = ['tecnico'];
+    _iniciarPresentacionLogin(nombre);
+    if (roles.length > 1) { _mostrarSelectorRol(nombre, roles); }
+    else { _entrarConRol(nombre, roles[0]); }
+  } else {
+    _iniciarPresentacionLogin(nombre);
+    _entrarConRol(nombreLocal, 'tecnico');
+  }
+}
+
+// Se entró con lo guardado: se sigue preguntando hasta que el servidor conteste una vez, y entonces se aplica lo que diga.
+function _verificarEnSilencio(intento, nombre, nombreLocal) {
+  _leerUsuarioDelServidor(nombre.toLowerCase().replace(/ /g,'_')).then(function(snap) {
+    if (intento !== _intentoAcceso) return;
+    _aplicarRespuestaTardia(snap, nombre, nombreLocal);
+  }).catch(function() {
+    if (intento !== _intentoAcceso) return;
+    setTimeout(function() { _verificarEnSilencio(intento, nombre, nombreLocal); }, 5000);
+  });
+}
+
+function _aplicarRespuestaTardia(snap, nombre, nombreLocal) {
+  var s = window._sesion, msgEl = document.getElementById('loginMsg');
+  var u = snap.exists ? snap.data() : null;
+  if (u && u.activo === false) {
+    _limpiarDatosLocalesCompartidos();
+    _crearNotificacionTecnico(nombre, s ? 'entrada_desactivado' : 'intento_desactivado');
+    if (s) { _toast('Acceso desactivado.', 'var(--red)'); cerrarSesion(); return; }
+    document.getElementById('loginSinConexion').style.display = 'none';
+    document.getElementById('loginForm').style.display = 'block';
+    if (msgEl) msgEl.textContent = 'Acceso desactivado.';
+    return;
+  }
+  if (!s) { // todavía en la pantalla de "Sin conexión": se sigue como una entrada normal
+    document.getElementById('loginSinConexion').style.display = 'none';
+    _entrarSegunServidor(snap, nombre, nombreLocal, msgEl);
+    return;
+  }
+  // Ya está trabajando: no se le cambia de pantalla, solo aparece el botón de rol si le corresponde y se pone todo al día
+  var roles = u ? (u.roles || ['tecnico']).filter(function(r){ return r !== 'creador'; }) : ['tecnico'];
+  s.multiRol = roles.length > 1;
+  try { localStorage.setItem('irv_sesion', JSON.stringify(s)); } catch(e){ _fallo('_aplicarRespuestaTardia')(e); }
+  _mostrarIconoUsuarios();
+  if (window._alVolverConexion) window._alVolverConexion();
+}
+
 function _iniciarSesion() {
   var nombre = document.getElementById('loginNombre').value.trim();
   var pin = document.getElementById('loginPin').value.trim();
@@ -10440,38 +10534,29 @@ function _iniciarSesion() {
   if (_tecLocal) {
     var _tieneRolAdmin = _tecLocal.roles && _tecLocal.roles.some(function(r){ return r==='admin'||r==='creador'; });
     msgEl.textContent = 'Verificando...';
-    _verificarConexionFirestore(function(hayConexion) {
-      if (!hayConexion) {
-        if (_tieneRolAdmin) {
-          msgEl.textContent = '';
-          _mostrarSinConexion(nombre, 'tecnico');
-        } else {
-          _iniciarPresentacionLogin(nombre);
-          _entrarConRol(_tecLocal.nombre, 'tecnico');
-        }
-        return;
+    // El PIN ya está comprobado contra lo guardado en este móvil. Si el servidor no contesta en 2 s (o no hay red), se entra sin conexión
+    // y se sigue preguntando en silencio hasta que conteste.
+    var intento = ++_intentoAcceso, resuelto = false, espera = null;
+    var docId = nombre.toLowerCase().replace(/ /g,'_');
+    var sinConexion = function() {
+      if (resuelto || intento !== _intentoAcceso) return;
+      resuelto = true; clearTimeout(espera);
+      if (_tieneRolAdmin) {
+        msgEl.textContent = '';
+        _mostrarSinConexion(nombre, 'tecnico');
+      } else {
+        _iniciarPresentacionLogin(nombre, true);
+        _entrarConRol(_tecLocal.nombre, 'tecnico');
       }
-      var docId = nombre.toLowerCase().replace(/ /g,'_');
-      _db.collection('usuario').doc(docId).get().then(function(snap) {
-        if (snap.exists) {
-          var uData = snap.data();
-          if (uData.activo === false) {
-            msgEl.textContent = 'Acceso desactivado.';
-            _limpiarDatosLocalesCompartidos();
-            _crearNotificacionTecnico(nombre, 'intento_desactivado');
-            return;
-          }
-          var roles = (uData.roles || ['tecnico']).filter(function(r){ return r !== 'creador'; });
-          if (roles.length === 0) roles = ['tecnico'];
-          _iniciarPresentacionLogin(nombre);
-          if (roles.length > 1) { _mostrarSelectorRol(nombre, roles); }
-          else { _entrarConRol(nombre, roles[0]); }
-        } else {
-          _iniciarPresentacionLogin(nombre);
-          _entrarConRol(_tecLocal.nombre, 'tecnico');
-        }
-      }).catch(function() { _iniciarPresentacionLogin(nombre); _entrarConRol(_tecLocal.nombre, 'tecnico'); });
-    });
+      _verificarEnSilencio(intento, nombre, _tecLocal.nombre);
+    };
+    if (navigator.onLine === false) { sinConexion(); return; }
+    espera = setTimeout(sinConexion, ESPERA_ACCESO_MS);
+    _leerUsuarioDelServidor(docId).then(function(snap) {
+      if (resuelto || intento !== _intentoAcceso) return;
+      resuelto = true; clearTimeout(espera);
+      _entrarSegunServidor(snap, nombre, _tecLocal.nombre, msgEl);
+    }).catch(sinConexion);
     return;
   }
 
@@ -10511,7 +10596,7 @@ function _iniciarSesion() {
         msgEl.textContent = 'PIN incorrecto o usuario no encontrado.';
       }
     }).catch(function() { msgEl.textContent = 'Error de conexion.'; });
-  });
+  }, 8000);
 }
 
 
@@ -10665,25 +10750,68 @@ function _iniciarActualizacionPeriodica(){
     var dlg = document.getElementById('dlgSinConexionAdmin');
     if(dlg) dlg.classList.add('show');
   }
-  function _vigilarConexionAdmin(){
+  // Vigilancia de la conexión para TODOS los roles (antes solo el administrador): se sabe en unos 8 s que no hay internet y, cuando vuelve
+  // —aunque el móvil no avise porque nunca perdió la señal—, se pone todo al día solo, sin cerrar sesión.
+  var _sinRed = false, _volviendo = false;
+  function _marcarSinRed(){
     var s = window._sesion;
-    if(!s || (s.rol !== 'admin' && s.rol !== 'creador') || document.visibilityState !== 'visible' || _pingEnCurso) return;
-    if(navigator.onLine === false){ _avisoSinConexionAdmin(); return; }
+    if(!s) return;
+    _avisoSinConexionAdmin();
+    if(_sinRed) return;
+    _sinRed = true; window._irvSinRed = true;
+    var b = document.getElementById('btnCambiarRol');
+    if(b && s.rol !== 'admin' && s.rol !== 'creador') b.style.display = 'none';
+    renderAsgTecnico(); // sale la copia guardada, con su aviso
+  }
+  function _alVolverConexion(){
+    if(!window._sesion || _volviendo) return;
+    _volviendo = true;
+    // Firestore tarda hasta un minuto en darse cuenta por su cuenta: se le hace reconectar ya
+    var reconectar = (_db.disableNetwork && _db.enableNetwork) ? _db.disableNetwork().then(function(){ return _db.enableNetwork(); }) : Promise.resolve();
+    reconectar.catch(_fallo('_alVolverConexion red')).then(function(){
+      // si la sesión anónima no se llegó a abrir porque se arrancó sin internet, se abre ahora
+      if(!firebase.auth().currentUser) return firebase.auth().signInAnonymously();
+    }).then(function(){
+      return _db.collection('config').doc('general').get();
+    }).then(_ponerAlDia, function(e){
+      if(e && e.code === 'permission-denied') { _ponerAlDia(); return; }
+      _sinRed = true; window._irvSinRed = true; // el servidor aún no contesta: el siguiente ping vuelve a intentarlo
+    }).catch(_fallo('_alVolverConexion')).then(function(){ _volviendo = false; });
+  }
+  // Lo mismo que se hace al entrar: enviar lo pendiente, bajarlo todo y repintar
+  function _ponerAlDia(){
+    var s = window._sesion;
+    if(!s) return;
+    _sinRed = false; window._irvSinRed = false;
+    var dlg = document.getElementById('dlgSinConexionAdmin');
+    if(dlg) dlg.classList.remove('show');
+    var b = document.getElementById('btnCambiarRol');
+    if(b && s.multiRol){ b.style.display = ''; b.textContent = (s.rol === 'admin' || s.rol === 'creador') ? '🔧 Técnico' : '⚙️ Admin'; }
+    if(typeof _outboxEnviarTodo === 'function') _outboxEnviarTodo();
+    _reintentarPartesPendientes();
+    _sincronizacionCompleta();
+  }
+  window._alVolverConexion = _alVolverConexion;
+  function _vigilarConexion(){
+    var s = window._sesion;
+    if(!s || document.visibilityState !== 'visible' || _pingEnCurso) return;
+    if(navigator.onLine === false){ _marcarSinRed(); return; }
     _pingEnCurso = true;
     var terminado = false;
     var temporizador = setTimeout(function(){ fin(false); }, 3000);
     function fin(ok){
       if(terminado) return;
       terminado = true; _pingEnCurso = false; clearTimeout(temporizador);
-      if(ok) _pingFallos = 0;
-      else if(++_pingFallos >= 2) _avisoSinConexionAdmin();
+      if(ok){ _pingFallos = 0; if(_sinRed) _alVolverConexion(); }
+      else if(++_pingFallos >= 2) _marcarSinRed();
     }
     // "_cb=" a propósito: el service worker de esta app manda SIEMPRE a la red lo que lleva _cb= (sin eso, si falla contestaría con la página guardada y el ping nunca fallaría)
     fetch('https://www.gstatic.com/generate_204?_cb=' + Date.now(), {mode:'no-cors', cache:'no-store'})
       .then(function(){ fin(true); }, function(){ fin(false); });
   }
-  window.addEventListener('offline', _avisoSinConexionAdmin);
-  setInterval(_vigilarConexionAdmin, 4000);
+  window.addEventListener('offline', _marcarSinRed);
+  window.addEventListener('online', function(){ setTimeout(_vigilarConexion, 500); });
+  setInterval(_vigilarConexion, 4000);
 
   // Sincronización completa — todo lo que la app sincroniza al entrar (clientes, técnicos,
   // catálogo, agenda, registro global, partes, estados de incidencias) se repite aquí
@@ -10739,7 +10867,7 @@ function _iniciarActualizacionPeriodica(){
             if (btnRol2) { btnRol2.style.display = ''; btnRol2.textContent = '⚙️ Admin'; }
           }
         }
-      });
+      }, 8000);
     }
   }
 
@@ -10788,7 +10916,7 @@ function _iniciarActualizacionPeriodica(){
             if (btnRol2) { btnRol2.style.display = ''; btnRol2.textContent = '⚙️ Admin'; }
           }
         }
-      });
+      }, 8000);
     }
   }
   function _sincronizacionPorNovedades(){
